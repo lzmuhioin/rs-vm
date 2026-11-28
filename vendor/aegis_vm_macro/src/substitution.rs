@@ -248,6 +248,26 @@ impl AndSubstitution {
     }
 }
 
+/// SHR（逻辑右移）的指令替换：`x >> n` 等价于 `x / (1 << n)`。
+///
+/// 为什么等价：除数是 2 的幂时，无符号除法与逻辑右移逐位相同 —— 商就是把被除数
+/// 右移 log2(除数) 位、高位补 0。`SHL` 的移位量自带「按 64 取模」语义，所以
+/// `n ≥ 64` 的回绕也与 `SHR` 完全一致（`1 << 64` 在 VM 里就是 `1`，`x / 1 == x`）。
+///
+/// 之前 `SHR` 是唯一完全不参与指令替换的算术指令：反编译时看到的就是一条
+/// 语义直白的移位。替换后字节码里那条指令消失，取而代之是一段「造 2^n 再除」。
+///
+/// 注意这条替换**不能**推广到 `SAR`：算术右移的负数路径是向下取整，而 `IDIV`
+/// 是向零截断（`-7 >> 1 == -4`，`-7 / 2 == -3`），替代会在负数奇数上系统性差 1。
+pub struct ShrSubstitution;
+
+impl ShrSubstitution {
+    /// 是否把这次 SHR 换成除法形态（关掉替换时恒为 false，即原样发射）
+    pub fn should_use(subst: &mut Substitution) -> bool {
+        subst.should_substitute()
+    }
+}
+
 /// Substitution for OR using De Morgan's law
 pub struct OrSubstitution;
 
@@ -1038,6 +1058,36 @@ impl ControlFlowSubstitution {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 关掉替换（Debug 级）时必须原样发射 —— 这条守着「保护等级仍是价格标签」
+    #[test]
+    fn shr_substitution_disabled_never_substitutes() {
+        let mut subst = Substitution::new(0x1234_5678, false);
+        for _ in 0..64 {
+            assert!(
+                !ShrSubstitution::should_use(&mut subst),
+                "替换关闭时 SHR 必须原样发射"
+            );
+        }
+    }
+
+    /// 打开替换时两种结果都要出现：恒真说明门槛形同虚设，恒假说明根本没接上
+    #[test]
+    fn shr_substitution_varies_when_enabled() {
+        let (mut yes, mut no) = (0u32, 0u32);
+        for seed in 0..64u64 {
+            let mut subst = Substitution::new(seed, true);
+            if ShrSubstitution::should_use(&mut subst) {
+                yes += 1;
+            } else {
+                no += 1;
+            }
+        }
+        assert!(
+            yes > 0 && no > 0,
+            "SHR 替换门槛只给出一种结果（yes={yes} no={no}），要么恒真要么没接上"
+        );
+    }
 
     #[test]
     fn test_substitution_disabled() {

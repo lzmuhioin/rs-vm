@@ -8,7 +8,7 @@ use crate::substitution::{
     IncSubstitution, NotSubstitution,
     AndSubstitution, OrSubstitution, ConstantSubstitution, ZeroSubstitution,
     AddSubstitution, SubSubstitution, DeadCodeInsertion,
-    ControlFlowSubstitution,
+    ControlFlowSubstitution, ShrSubstitution,
 };
 
 /// 一条轨迹项。用枚举而不是「opcode + 伪 op 值」，是因为 `0xFD/0xFE` 本身就是真实
@@ -590,6 +590,17 @@ impl Compiler {
 
     /// Emit SHR instruction
     pub(crate) fn emit_shr(&mut self) {
+        // 指令替换：`x >> n` == `x / (1 << n)`。
+        // 走 emit_op 逐个发射（而不是直接 bytecode.push），栈账与轨迹都由
+        // emit_op 统一记，不会漏。
+        if ShrSubstitution::should_use(&mut self.subst) {
+            self.emit_op(stack::PUSH_IMM8);
+            self.emit(1);
+            self.emit_swap();
+            self.emit_shl();
+            self.emit_div();
+            return;
+        }
         self.emit_op(arithmetic::SHR);
     }
 
