@@ -36,8 +36,6 @@ DIV             ;     [x / (1<<n)]
 - 语义不变：`tests/signed_shift.rs`（含 `u64` 不受影响、移位量按 64 取模）、`tests/division.rs`、`tests/loops.rs` 全绿；宏单测 94 项全绿。
 - 两个门槛用单测钉住：`shr_substitution_disabled_never_substitutes`（Debug 级 64 次全 false）、`shr_substitution_varies_when_enabled`（64 个 seed 下两种结果都出现，防「恒真/没接上」）。
 
-**仍然存在的缺口（本轮未闭，逐条给理由）**：
-
-1. **融合形态 `SHR_REG_IMM`（0xA3）/ `SHR_REG_REG`（0xA2）不参与替换。** 实测最常见的 `x >> 1` 就走 `SHR_REG_IMM`，所以「SHR 已全部被替换」是假的。把它们换成栈式序列意味着放弃融合：本仓此前对 `+1` 的同类实验实测回退代价 `sum +94.8%`、`arith +13.9%`、`branchit +8.0%`，一刀切不可取。正确的下一步是**按等级分档**（Paranoid 才回退，门的条件形如 `imm == 1 && self.mba_enabled`），那是一次独立的、需要 ABBA 实测的改动。
-2. **`SAR`（算术右移）无法用除法替换。** `IDIV` 是向零截断，`SAR` 是向下取整：`-7 >> 1 == -4`，而 `-7 / 2 == -3`，负数奇数上系统性差 1。没有短等价序列（要补符号位就得先判符号，再拼掩码）。这条只能靠 build 期的 **handler 变异**（每个构建换一种等价实现）覆盖，不是字节码层的替换。
-3. **`MUL` / `DIV` / `MOD` / `SHL` 同样没有替换**（本次只动了 SHR）。`MUL` 没有更省指令的等价式；`DIV`/`MOD` 同理；`SHL` 可以照本决策做「`x << n` = `x * (1<<n)`」，但那是同一处机制的下一次改动，留作单独开题。
+**后续**：本篇只覆盖栈式 `SHR`。融合形态回退、SHL 替换、SHR/SAR 的 handler 变异
+已在 `2026-11-28-shift-protection-tiering.md` 落地；`MUL`/`DIV`/`MOD` 经评估无法替换，
+在同篇记录为终态。当前状态的唯一权威是该篇。

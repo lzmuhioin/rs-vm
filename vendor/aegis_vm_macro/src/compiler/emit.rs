@@ -8,7 +8,7 @@ use crate::substitution::{
     IncSubstitution, NotSubstitution,
     AndSubstitution, OrSubstitution, ConstantSubstitution, ZeroSubstitution,
     AddSubstitution, SubSubstitution, DeadCodeInsertion,
-    ControlFlowSubstitution, ShrSubstitution,
+    ControlFlowSubstitution, ShrSubstitution, ShlSubstitution,
 };
 
 /// 一条轨迹项。用枚举而不是「opcode + 伪 op 值」，是因为 `0xFD/0xFE` 本身就是真实
@@ -584,24 +584,53 @@ impl Compiler {
     }
 
     /// Emit SHL instruction
+    ///
+    /// 指令替换：`x << n` == `x * (1 << n)`。
+    ///
+    /// 等价性：乘以 2 的幂在模 2^64 下与左移逐位相同；`1 << n` 里的 `SHL` 同样
+    /// 按 64 取模，所以 `n ≥ 64` 时 `2^n` 落回 1，与 `x << (n & 63)` 一致。
+    ///
+    /// ⚠ 不要用「`x << n` == `~(~x >> n)`」：那是**旋转**的恒等式，不是移位的。
+    /// 反例 `0 << 1`：`~(~0 >> 1) == 0x8000_0000_0000_0000`，正确结果是 0。
+    /// （这条错误被 `tests/shift_protection_levels.rs` 当场抓到。）
+    ///
+    /// 代价：替身里仍有一条 `SHL`，但它只作用于常量 1，用户数据的移位变成了乘法。
     pub(crate) fn emit_shl(&mut self) {
+        if ShlSubstitution::should_use(&mut self.subst) {
+            self.emit_op(stack::PUSH_IMM8);
+            self.emit(1);
+            self.emit_swap();
+            self.emit_op(arithmetic::SHL);
+            self.emit_mul();
+            return;
+        }
         self.emit_op(arithmetic::SHL);
     }
 
     /// Emit SHR instruction
+    ///
+    /// 指令替换：`x >> n` == `x / (1 << n)`（详见 `ShrSubstitution` 的注释）。
+    /// 走 emit_op 逐个发射，栈账与轨迹由 emit_op 统一记，不会漏。
     pub(crate) fn emit_shr(&mut self) {
-        // 指令替换：`x >> n` == `x / (1 << n)`。
-        // 走 emit_op 逐个发射（而不是直接 bytecode.push），栈账与轨迹都由
-        // emit_op 统一记，不会漏。
         if ShrSubstitution::should_use(&mut self.subst) {
-            self.emit_op(stack::PUSH_IMM8);
-            self.emit(1);
-            self.emit_swap();
-            self.emit_shl();
-            self.emit_div();
+            self.emit_shr_via_div();
             return;
         }
         self.emit_op(arithmetic::SHR);
+    }
+
+    /// 无条件发射「造 2^n 再除」形态（Paranoid 下融合形态回退时用）
+    ///
+    /// 注意这里造 `2^n` 用的是**裸 SHL**（`emit_op(arithmetic::SHL)`），不能再调
+    /// `emit_shl()`：后者自己也可能替换成 `~(~x >> n)`，那又会调回 `emit_shr()`，
+    /// 于是两条替换互相递归，字节码按几何分布膨胀。裸 SHL 只作用于常量 1，
+    /// 不构成「用户数据的移位」。
+    fn emit_shr_via_div(&mut self) {
+        self.emit_op(stack::PUSH_IMM8);
+        self.emit(1);
+        self.emit_swap();
+        self.emit_op(arithmetic::SHL);
+        self.emit_div();
     }
 
     /// Emit SAR instruction (算术右移，高位补符号位)
@@ -659,6 +688,22 @@ impl Compiler {
         } else {
             ConstantSubstitution::emit_value(&mut self.bytecode, value, &encode);
             self.stack_effect(1);
+        }
+    }
+
+    /// 压一个裸立即数（不加密、不拆分）
+    ///
+    /// 给「保护层自己造的值」用（例如替换形态里的 `1`、回退路径里的移位量）：
+    /// 这类值不承载用户数据，没必要再过一遍 ConstantSubstitution / ValueCryptor。
+    fn emit_push_imm_raw(&mut self, value: u64) {
+        if value <= u64::from(u8::MAX) {
+            self.emit_op(stack::PUSH_IMM8);
+            self.emit(value as u8);
+        } else {
+            self.emit_op(stack::PUSH_IMM);
+            for b in value.to_le_bytes() {
+                self.emit(b);
+            }
         }
     }
 
@@ -999,6 +1044,17 @@ impl Compiler {
     }
 
     pub(crate) fn emit_shr_reg_imm(&mut self, reg: u8, imm: u32) {
+        if self.mba_enabled {
+            // Paranoid：字节码里不许出现 SHR（含融合形态）。回退成
+            // 「读寄存器 → 强制替换形态 → 写回」：4 条指令换掉 1 条融合指令，
+            // 代价按等级支付（Paranoid 本来就是最贵的一档）。
+            // 最后一条改标志位的是 DIV，ZF 语义与融合形态一致。
+            self.emit_push_reg(reg);
+            self.emit_push_imm_raw(u64::from(imm));
+            self.emit_shr_via_div();
+            self.emit_pop_reg(reg);
+            return;
+        }
         self.emit_op(control::SHR_REG_IMM);
         self.emit(reg);
         for b in imm.to_le_bytes() {

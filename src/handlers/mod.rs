@@ -43,7 +43,7 @@ pub use arithmetic::{
 
 // Non-mutated arithmetic handlers (always from arithmetic module)
 pub use arithmetic::{
-    handle_shl, handle_shr, handle_sar, handle_rol, handle_ror,
+    handle_shl, handle_rol, handle_ror,
     handle_div, handle_mod, handle_idiv, handle_imod,
 };
 
@@ -59,6 +59,10 @@ pub use mutation::{
     mutated_not as handle_not,
     mutated_inc as handle_inc,
     mutated_dec as handle_dec,
+    // 移位：SHR 的替身是「除以 2 的幂」，SAR 的替身是「128 位右移再截回」。
+    // SAR 在字节码层没有替身可用（IDIV 向零截断 ≠ SAR 向下取整），只能靠这层。
+    mutated_shr as handle_shr,
+    mutated_sar as handle_sar,
 };
 
 // Original arithmetic handlers (when mutation disabled)
@@ -67,4 +71,5 @@ pub use arithmetic::{
     handle_add, handle_sub, handle_mul,
     handle_xor, handle_and, handle_or,
     handle_not, handle_inc, handle_dec,
+    handle_shr, handle_sar,
 };

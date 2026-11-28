@@ -268,6 +268,21 @@ impl ShrSubstitution {
     }
 }
 
+/// SHL（左移）的指令替换：`x << n` == `x * (1 << n)`。
+///
+/// 乘 2 的幂在模 2^64 下与左移逐位相同；`1 << n` 的移位量同样按 64 取模。
+///
+/// ⚠ 不是 `~(~x >> n)` —— 那是旋转的恒等式。反例 `0 << 1`：
+/// `~(~0 >> 1)` 得 `0x8000_0000_0000_0000`，正确结果是 0。
+pub struct ShlSubstitution;
+
+impl ShlSubstitution {
+    /// 是否把这次 SHL 换成补码形态
+    pub fn should_use(subst: &mut Substitution) -> bool {
+        subst.should_substitute()
+    }
+}
+
 /// Substitution for OR using De Morgan's law
 pub struct OrSubstitution;
 

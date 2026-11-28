@@ -1277,6 +1277,14 @@ fn generate_mutated_handlers(seed: &[u8; 32], path: &Path) {
     // DEC handler
     let dec_variant = next_rand(&mut rng_state) % 2;
     generate_dec_handler(&mut f, dec_variant, &mut rng_state);
+
+    // SHR handler（逻辑右移：变体用「除以 2 的幂」）
+    let shr_variant = next_rand(&mut rng_state) % 2;
+    generate_shr_handler(&mut f, shr_variant, &mut rng_state);
+
+    // SAR handler（算术右移：变体走 128 位再截回）
+    let sar_variant = next_rand(&mut rng_state) % 2;
+    generate_sar_handler(&mut f, sar_variant, &mut rng_state);
 }
 
 /// Simple deterministic RNG for build-time mutation selection
@@ -1673,6 +1681,85 @@ fn generate_dec_handler(f: &mut BufWriter<File>, variant: u64, rng: &mut [u8; 32
         _ => {
             // ADD(-1): a - 1 = a + (-1) = a + MAX
             writeln!(f, "    let result = a.wrapping_add(u64::MAX);").unwrap();
+        }
+    }
+
+    let post_junk = (next_rand(rng) % 2) as usize;
+    insert_junk(f, rng, post_junk, 20);
+
+    writeln!(f, "    state.set_zero_flag(result);").unwrap();
+    writeln!(f, "    state.push(result)").unwrap();
+    writeln!(f, "}}").unwrap();
+    writeln!(f).unwrap();
+}
+
+/// SHR：逻辑右移（变体 1 用「除以 2 的幂」）
+///
+/// SHR 曾经是「完全没有替换」的算术指令之一。字节码层的替换（`x / (1 << n)`）
+/// 已由宏侧接手，这里补的是**处理器实现**层的多态：每个构建换一种等价写法，
+/// 让反汇编出来的 handler 体不再是稳定指纹。
+fn generate_shr_handler(f: &mut BufWriter<File>, variant: u64, rng: &mut [u8; 32]) {
+    writeln!(f, "/// SHR: Pop 2, push logical right shift (Variant {})", variant).unwrap();
+    writeln!(f, "#[inline(always)]").unwrap();
+    writeln!(f, "pub fn mutated_shr(state: &mut VmState) -> VmResult<()> {{").unwrap();
+
+    let pre_junk = (next_rand(rng) % 3) as usize;
+    insert_junk(f, rng, pre_junk, 0);
+
+    writeln!(f, "    let b = state.pop()?;").unwrap();
+    writeln!(f, "    let a = state.pop()?;").unwrap();
+
+    let mid_junk = (next_rand(rng) % 2) as usize;
+    insert_junk(f, rng, mid_junk, 10);
+
+    match variant {
+        0 => {
+            // Direct
+            writeln!(f, "    let result = a.wrapping_shr(b as u32);").unwrap();
+        }
+        _ => {
+            // 除数是 2 的幂时，无符号除法与逻辑右移逐位相同；
+            // `1u64.wrapping_shl` 自带「按 64 取模」，与 wrapping_shr 的掩码一致
+            writeln!(f, "    let result = a / 1u64.wrapping_shl(b as u32);").unwrap();
+        }
+    }
+
+    let post_junk = (next_rand(rng) % 2) as usize;
+    insert_junk(f, rng, post_junk, 20);
+
+    writeln!(f, "    state.set_zero_flag(result);").unwrap();
+    writeln!(f, "    state.push(result)").unwrap();
+    writeln!(f, "}}").unwrap();
+    writeln!(f).unwrap();
+}
+
+/// SAR：算术右移（变体 1 走 128 位再截回）
+///
+/// SAR **无法**用除法替换（`IDIV` 向零截断而 `SAR` 向下取整：`-7>>1 == -4`、
+/// `-7/2 == -3`），字节码层没有替身可用，这条变异是它唯一的保护杠杆。
+/// 变体用 `i128 >> (b & 63)` 再 `as i64`：符号扩展语义与 `i64` 算术右移逐位相同。
+fn generate_sar_handler(f: &mut BufWriter<File>, variant: u64, rng: &mut [u8; 32]) {
+    writeln!(f, "/// SAR: Pop 2, push arithmetic right shift (Variant {})", variant).unwrap();
+    writeln!(f, "#[inline(always)]").unwrap();
+    writeln!(f, "pub fn mutated_sar(state: &mut VmState) -> VmResult<()> {{").unwrap();
+
+    let pre_junk = (next_rand(rng) % 3) as usize;
+    insert_junk(f, rng, pre_junk, 0);
+
+    writeln!(f, "    let b = state.pop()?;").unwrap();
+    writeln!(f, "    let a = state.pop()?;").unwrap();
+
+    let mid_junk = (next_rand(rng) % 2) as usize;
+    insert_junk(f, rng, mid_junk, 10);
+
+    match variant {
+        0 => {
+            // Direct
+            writeln!(f, "    let result = (a as i64).wrapping_shr(b as u32) as u64;").unwrap();
+        }
+        _ => {
+            // 128 位算术右移后截回：符号扩展语义相同，机器码形状不同
+            writeln!(f, "    let result = ((a as i64 as i128) >> ((b as u32) & 63)) as i64 as u64;").unwrap();
         }
     }
 
