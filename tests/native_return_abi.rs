@@ -22,6 +22,10 @@ fn ret_u8(n: u64) -> u8 {
     n as u8 + 1
 }
 
+fn ret_neg() -> i64 {
+    -8
+}
+
 #[vm_protect(level = "low")]
 fn call_u64(n: u64) -> u64 {
     ret_u64(n)
@@ -37,10 +41,44 @@ fn call_u8(n: u64) -> u64 {
     ret_u8(n) as u64
 }
 
+/// 标注 i64 之后，外部函数返回的负值参与除法必须按有符号算。
+///
+/// 未标注时这段代码现在会被编译器拒绝（`VarType::Unknown`，见宏 crate 的
+/// `type_infer_tests`）——以前它会被静默当成无符号除法，得到 9223372036854775804。
+#[vm_protect(level = "low")]
+fn signed_div_annotated(_n: u64) -> u64 {
+    let x: i64 = ret_neg();
+    (x / 2) as u64
+}
+
+/// `/=` 以前无条件发射无符号 DIV，i64 变量也一样。
+#[vm_protect(level = "low")]
+fn signed_div_assign(_n: u64) -> u64 {
+    let mut x: i64 = ret_neg();
+    x /= 2;
+    x as u64
+}
+
+#[vm_protect(level = "low")]
+fn unsigned_div_assign(_n: u64) -> u64 {
+    let mut x: u64 = 8;
+    x /= 2;
+    x
+}
+
 #[test]
 fn eight_byte_returns_round_trip() {
     assert_eq!(call_u64(41), 42);
     assert_eq!(call_bool(1), 1);
     assert_eq!(call_bool(0), 0);
     assert_eq!(call_u8(4), 5);
+}
+
+#[test]
+fn signed_division_goes_through_idiv() {
+    // -8 / 2 == -4
+    assert_eq!(signed_div_annotated(0), (-4i64) as u64);
+    assert_eq!(signed_div_assign(0), (-4i64) as u64);
+    // 无符号路径不受影响
+    assert_eq!(unsigned_div_assign(0), 4);
 }

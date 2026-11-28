@@ -192,6 +192,11 @@ impl Compiler {
                 left_res?;
                 right_res?;
 
+                // 除法/取模要在 IDIV 与 DIV 之间选一个；类型不可知时不许猜（见 check_sign_known）
+                if matches!(binary.op, BinOp::Div(_) | BinOp::Rem(_)) {
+                    self.check_sign_known(&[&binary.left, &binary.right])?;
+                }
+
                 // Check if operands are signed for division
                 let use_signed = self.is_signed_expr(&binary.left) || self.is_signed_expr(&binary.right);
 
@@ -671,7 +676,7 @@ impl Compiler {
     }
 
     /// Check if an expression is signed (i8, i16, i32, i64)
-    fn is_signed_expr(&self, expr: &Expr) -> bool {
+    pub(crate) fn is_signed_expr(&self, expr: &Expr) -> bool {
         match expr {
             // Variable reference - check if marked as signed
             Expr::Path(path) => {
@@ -707,6 +712,54 @@ impl Compiler {
             }
             _ => false,
         }
+    }
+
+    /// 类型不可知时的统一文案。
+    ///
+    /// 两处会用到：字段访问（要算字段偏移）和除法/取模（要选 IDIV 还是 DIV）。
+    fn unknown_type_msg(name: &str, action: &str) -> String {
+        format!(
+            "无法{action}：宏不知道 `{name}` 的类型。\n\
+             两种常见原因：\n  \
+             1) `{name}` 的值来自外部函数调用 —— proc-macro 只看到 #[vm_protect] 修饰的函数体，\
+             看不到那个函数的签名；\n  \
+             2) `{name}` 标注了一个宏看不到定义的类型（结构体声明在受保护函数体之外）。\n\
+             改法：让原生函数返回标量并标注，例如 `let {name}: u64 = ...;`（无符号）\
+             或 `let {name}: i64 = ...;`（有符号）；结构体则要声明在受保护函数体内。\n\
+             注意：原生函数返回的结构体不能直接当 VM 结构体用 —— 64 位返回值通道只传 8 字节位模式，\
+             而 VM 堆上的结构体每个字段占 8 字节，两者布局不同，所以要么返回标量，\
+             要么把结构体构造写进受保护函数体。"
+        )
+    }
+
+    /// 若表达式最终指向一个类型不可知的变量，返回变量名。
+    fn unknown_var(&self, expr: &Expr) -> Option<String> {
+        match expr {
+            Expr::Path(path) if path.path.segments.len() == 1 => {
+                let name = path.path.segments[0].ident.to_string();
+                matches!(self.get_var_type(&name), Some(super::VarType::Unknown)).then_some(name)
+            }
+            Expr::Paren(paren) => self.unknown_var(&paren.expr),
+            _ => None,
+        }
+    }
+
+    /// 除法/取模要在 IDIV 与 DIV 之间选一个，类型不可知时不许猜。
+    ///
+    /// 猜错了没有任何提示，结果是错的：`-8 / 2` 按无符号算得 9223372036854775804。
+    pub(crate) fn check_sign_known(&self, operands: &[&Expr]) -> Result<(), CompileError> {
+        if operands.iter().any(|e| self.is_signed_expr(e)) {
+            return Ok(()); // 任一操作数明确有符号，就按有符号算
+        }
+        for e in operands {
+            if let Some(name) = self.unknown_var(e) {
+                return Err(CompileError(Self::unknown_type_msg(
+                    &name,
+                    "确定除/模运算是否按有符号计算",
+                )));
+            }
+        }
+        Ok(())
     }
 
     // =========================================================================
@@ -1052,8 +1105,15 @@ impl Compiler {
             Expr::Path(path) => {
                 if path.path.segments.len() == 1 {
                     let name = path.path.segments[0].ident.to_string();
-                    if let Some(super::VarType::Struct(struct_name)) = self.get_var_type(&name) {
-                        return Ok(struct_name);
+                    match self.get_var_type(&name) {
+                        Some(super::VarType::Struct(struct_name)) => return Ok(struct_name),
+                        // 类型不可知时不许猜字段偏移：偏移取决于结构体布局。
+                        // 用户报的正是这条路径（`let p = ret_pair(n); p.lo`），而旧文案
+                        // 「Cannot infer struct type from variable 'p'」既不说明原因也不给改法。
+                        Some(super::VarType::Unknown) => {
+                            return Err(CompileError(Self::unknown_type_msg(&name, "访问字段")))
+                        }
+                        _ => {}
                     }
                 }
                 Err(CompileError(format!("Cannot infer struct type from variable '{}'",

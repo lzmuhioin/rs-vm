@@ -68,11 +68,14 @@ impl Compiler {
                         "String" => (VarType::String, false),
                         "Vec" => (VarType::Vector, false),
                         _ => {
-                            // Check if it's a known struct type
+                            // 标注了一个宏看不到定义的名字。
+                            // 以前这里静默回退到「按初始化表达式推断」，于是 `let p: Pair = f();`
+                            // 的标注被整个扔掉，报错推到几行之后的 `p.lo`，说「推断不出 p 的类型」——
+                            // 用户明明写了类型。现在如实记成 Unknown，让字段访问/除法处报出真正的原因。
                             if self.struct_defs.contains_key(&type_name) {
                                 (VarType::Struct(type_name), false)
                             } else {
-                                self.infer_type_from_expr(init)
+                                (VarType::Unknown, false)
                             }
                         }
                     };
@@ -171,7 +174,7 @@ impl Compiler {
                 // Not a tuple index, default to integer
                 (VarType::Integer, false)
             }
-            // Function call - might be tuple struct
+            // Function call - tuple struct or external function
             Expr::Call(call) => {
                 if let Expr::Path(path) = &*call.func {
                     let func_name = path.path.segments.iter()
@@ -182,8 +185,16 @@ impl Compiler {
                     if self.struct_defs.contains_key(&func_name) {
                         return (VarType::Struct(func_name), false);
                     }
+                    // 内建构造函数维持原有推断（Integer / Vector），不在本次改动范围内
+                    match func_name.as_str() {
+                        "String::new" | "String::with_capacity" |
+                        "Vec::new" | "Vec::with_capacity" => return (VarType::Integer, false),
+                        _ => {}
+                    }
                 }
-                (VarType::Integer, false)
+                // 外部函数：proc-macro 看不到它的签名，返回值类型就是不可知的。
+                // 以前这里默认 `(Integer, false)`，等于替用户猜了「无符号」。
+                (VarType::Unknown, false)
             }
             // Default to integer
             _ => (VarType::Integer, false),
@@ -342,8 +353,24 @@ impl Compiler {
             BinOp::AddAssign(_) => self.emit_add(),
             BinOp::SubAssign(_) => self.emit_sub(),
             BinOp::MulAssign(_) => self.emit_mul(),
-            BinOp::DivAssign(_) => self.emit_div(),
-            BinOp::RemAssign(_) => self.emit_mod(),
+            // `/=` 和 `%=` 原来无条件走无符号指令，`i64` 变量也一样 —— 与二元 `x / y`
+            // 的依据（is_signed_expr）不一致，属于同一类「符号性被丢掉」的错。
+            BinOp::DivAssign(_) => {
+                self.check_sign_known(&[target])?;
+                if self.is_signed_expr(target) {
+                    self.emit_idiv()
+                } else {
+                    self.emit_div()
+                }
+            }
+            BinOp::RemAssign(_) => {
+                self.check_sign_known(&[target])?;
+                if self.is_signed_expr(target) {
+                    self.emit_imod()
+                } else {
+                    self.emit_mod()
+                }
+            }
             BinOp::BitXorAssign(_) => self.emit_xor(),
             BinOp::BitAndAssign(_) => self.emit_and(),
             BinOp::BitOrAssign(_) => self.emit_or(),

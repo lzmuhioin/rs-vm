@@ -23,6 +23,8 @@ mod array;
 mod control;
 mod method;
 mod cast;
+#[cfg(test)]
+mod type_infer_tests;
 pub mod native_call;
 
 pub use native_call::NativeCallCollector;
@@ -63,6 +65,14 @@ pub(crate) enum VarType {
     Struct(std::string::String),
     /// Tuple (heap allocated) - contains element types for proper offset calculation
     Tuple(Vec<VarType>),
+    /// 类型不可知 —— 值来自外部函数调用，而 proc-macro 只看到 `#[vm_protect]`
+    /// 修饰的函数体，看不到 crate 里其它函数的签名。
+    ///
+    /// 取值上等价于「无符号 Integer」，所以加减乘、位运算、比较都不受影响；
+    /// 但两类要额外做决定的场合必须拒绝，否则会静默产出错码：
+    ///   - 除法/取模：要选 `IDIV` 还是 `DIV`（实测把 `-8 / 2` 当无符号算得到 +4 量级的错值）；
+    ///   - 字段访问：要算字段偏移，而偏移取决于结构体布局。
+    Unknown,
 }
 
 #[allow(dead_code)] // Reserved for future packed storage optimization
@@ -77,6 +87,7 @@ impl VarType {
             VarType::Vector => 8,  // pointer
             VarType::Bool => 8,    // stored as u64 for alignment
             VarType::Struct(_) => 8, // pointer
+            VarType::Unknown => 8,   // 标量（或位模式），按 8 字节对待
             VarType::Tuple(elems) => {
                 // Sum of all element sizes (each aligned to 8 bytes)
                 elems.iter().map(|e| e.aligned_size()).sum()
