@@ -28,6 +28,12 @@ const ALLOCATED_FLAG: u64 = 0x8000_0000_0000_0000;
 /// Mask to extract actual size from header (clear MSB)
 const SIZE_MASK: u64 = !ALLOCATED_FLAG;
 
+/// 尾部回收后收缩 `heap` 容量的阈值。
+///
+/// 每次都 `shrink_to_fit` 会让「分配 → 释放」循环每轮都 realloc；
+/// 只在这次回收量超过阈值时才真的把内存还给分配器。
+const HEAP_SHRINK_THRESHOLD: usize = 64 * 1024;
+
 /// 判断 `[addr, addr + len)` 是否完全落在容量为 `cap` 的缓冲区里。
 ///
 /// 为什么不能写成 `addr + len > cap`：`addr` 由字节码从栈上取 u64 后 `as usize` 得到，
@@ -630,7 +636,52 @@ impl<'a> VmState<'a> {
         };
         self.add_free_block_with_merge(new_block);
 
+        // 若这块正好在 bump 顶端，把尾部的内存真的还回去
+        self.trim_heap_tail();
+
         Ok(())
+    }
+
+    /// 把紧贴 bump 顶端的空闲块还回去（`heap_ptr` 收回 + 缩容）。
+    ///
+    /// 只把块标记成空闲是不够的：`heap_ptr` 和 `heap` 的容量都停在高水位，
+    /// 一次 512 KiB 的临时分配会让进程永久占住 524,296 字节。
+    ///
+    /// 只有可回收尾部 ≥ `HEAP_SHRINK_THRESHOLD` 时才动手，理由有两条：
+    /// 小块走 free list 复用是既有契约（有 9 个用例按「循环后堆大小不变」钉着），
+    /// 而每次释放都缩容会让「分配→释放」循环每轮 realloc。
+    /// 被回收的块必须**从 free list 摘掉**——它现在属于 bump 空间，
+    /// 两边同时记账等于同一块内存被算了两遍，后续分配会重叠。
+    fn trim_heap_tail(&mut self) {
+        // free_list 按 addr 升序，紧贴顶端的块必是最后一个；先只数不删
+        let mut cursor = self.heap_ptr;
+        let mut reclaimable = 0usize;
+        for block in self.free_list.iter().rev() {
+            if block.addr.checked_add(block.size) != Some(cursor) {
+                break;
+            }
+            reclaimable = reclaimable.saturating_add(block.size);
+            cursor = block.addr;
+        }
+        if reclaimable < HEAP_SHRINK_THRESHOLD {
+            return;
+        }
+
+        while self
+            .free_list
+            .last()
+            .is_some_and(|b| b.addr.checked_add(b.size) == Some(self.heap_ptr))
+        {
+            match self.free_list.pop() {
+                Some(block) => self.heap_ptr = block.addr,
+                None => break,
+            }
+        }
+
+        if self.heap.len() > self.heap_ptr {
+            self.heap.truncate(self.heap_ptr);
+        }
+        self.heap.shrink_to_fit();
     }
 
     /// Insert a free block into the sorted free list (binary search)

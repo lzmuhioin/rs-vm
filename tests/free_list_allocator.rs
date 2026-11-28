@@ -373,3 +373,65 @@ fn test_memory_savings_comparison() {
     let savings = 100 - (size_with_free * 100 / size_no_free);
     assert_eq!(savings, 95, "Free-list should save 95% memory");
 }
+
+// ============================================================================
+// 高水位回收：一次临时大分配不该让进程永久占住那块内存
+// ============================================================================
+
+/// 释放**紧贴 bump 顶端**的块之后，指针与容量都要还回去。
+///
+/// 之前的行为：块标记为空闲、进 free list，但 `heap_ptr` 停在 524,296、
+/// `heap` 的容量也停在 512 KiB —— 一次 512 KiB 的临时分配 = 永久占用。
+#[test]
+fn freeing_top_block_returns_memory() {
+    use aegis_vm::state::VmState;
+
+    let mut vm = VmState::new(&[], &[]);
+    let user = vm.heap_alloc(512 * 1024).unwrap() as usize;
+    assert!(
+        vm.heap.len() >= 512 * 1024,
+        "前提：分配后堆确实长大了，len={}",
+        vm.heap.len()
+    );
+
+    vm.heap_free(user).unwrap();
+
+    assert_eq!(vm.heap_ptr, 0, "释放顶端块后 bump 指针应收回");
+    assert!(
+        vm.heap.capacity() < 64 * 1024,
+        "释放后仍占 {} 字节容量",
+        vm.heap.capacity()
+    );
+}
+
+/// 释放**中间**块不能动摇 bump 指针（上面的块还活着）。
+#[test]
+fn freeing_middle_block_keeps_bump_pointer() {
+    use aegis_vm::state::VmState;
+
+    let mut vm = VmState::new(&[], &[]);
+    let first = vm.heap_alloc(64).unwrap() as usize;
+    let second = vm.heap_alloc(64).unwrap() as usize;
+    let ptr_before = vm.heap_ptr;
+
+    vm.heap_free(first).unwrap();
+
+    assert_eq!(vm.heap_ptr, ptr_before, "释放中间块不该收回 bump 指针");
+    vm.heap_write_u64(second, 0xDEAD_BEEF).unwrap();
+    assert_eq!(vm.heap_read_u64(second).unwrap(), 0xDEAD_BEEF);
+}
+
+/// 回收之后再次分配，必须拿到同一地址且读写正常（不该出现别名/越界）。
+#[test]
+fn alloc_after_tail_trim_reuses_address() {
+    use aegis_vm::state::VmState;
+
+    let mut vm = VmState::new(&[], &[]);
+    let p = vm.heap_alloc(1024).unwrap() as usize;
+    vm.heap_free(p).unwrap();
+    let q = vm.heap_alloc(1024).unwrap() as usize;
+
+    assert_eq!(p, q, "回收尾部后再次分配应复用同一地址");
+    vm.heap_write_u64(q, 42).unwrap();
+    assert_eq!(vm.heap_read_u64(q).unwrap(), 42);
+}
