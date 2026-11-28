@@ -26,7 +26,7 @@ pub const WB_KEY_SIZE: usize = 16;
 /// Tables are reconstructed from entropy pool + deltas.
 ///
 /// # Example
-/// ```ignore
+/// ```
 /// use aegis_vm::whitebox;
 ///
 /// // Initialize tables at startup (no key involved!)
