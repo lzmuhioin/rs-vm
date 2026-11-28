@@ -134,3 +134,32 @@ fn test_different_seeds_different_encryption() {
     // Same plaintext encrypted with different keys should produce different ciphertext
     assert_ne!(ciphertext1, ciphertext2);
 }
+
+/// 两个从同一个 seed 建出来的 context，计数器都从 0 起算 ⇒ 第一次 encrypt
+/// 拿到**同一个 nonce + 同一把 key**。这正是 AES-GCM 最致命的误用：
+/// 两条密文异或即得两条明文异或，认证密钥可被解出，tag 可伪造。
+#[test]
+fn two_contexts_must_not_reuse_nonce() {
+    let seed = [0x42u8; 32];
+    let mut a = CryptoContext::new(seed);
+    let mut b = CryptoContext::new(seed);
+
+    let (_, nonce_a, _) = a.encrypt(b"AAAA").unwrap();
+    let (_, nonce_b, _) = b.encrypt(b"BBBB").unwrap();
+
+    assert_ne!(
+        nonce_a, nonce_b,
+        "两个 CryptoContext 各自从 counter=0 起算，第一次加密就复用了 nonce"
+    );
+}
+
+/// 同一个 context 连续加密也不能撞 nonce（既有契约，守着自己别退化）。
+#[test]
+fn one_context_must_not_reuse_nonce() {
+    let seed = [0x42u8; 32];
+    let mut ctx = CryptoContext::new(seed);
+
+    let (_, n1, _) = ctx.encrypt(b"AAAA").unwrap();
+    let (_, n2, _) = ctx.encrypt(b"BBBB").unwrap();
+    assert_ne!(n1, n2);
+}

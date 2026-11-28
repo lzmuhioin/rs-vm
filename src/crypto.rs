@@ -94,6 +94,18 @@ pub fn derive_nonce(build_seed: &[u8; 32], counter: u64) -> [u8; NONCE_SIZE] {
     nonce
 }
 
+/// 取 12 字节新鲜随机 nonce（`std` 下读 OS 熵）
+///
+/// nonce 只需**唯一**，不需保密——它随密文一起发布。
+#[cfg(feature = "std")]
+fn os_random_nonce() -> Option<[u8; NONCE_SIZE]> {
+    use std::io::Read;
+    let mut file = std::fs::File::open("/dev/urandom").ok()?;
+    let mut buf = [0u8; NONCE_SIZE];
+    file.read_exact(&mut buf).ok()?;
+    Some(buf)
+}
+
 /// Encrypt bytecode using AES-256-GCM
 ///
 /// Returns (ciphertext, tag)
@@ -269,11 +281,30 @@ impl CryptoContext {
 
     /// Encrypt bytecode and return package data
     pub fn encrypt(&mut self, plaintext: &[u8]) -> VmResult<(Vec<u8>, [u8; NONCE_SIZE], [u8; TAG_SIZE])> {
-        let nonce = derive_nonce(&self.build_seed, self.nonce_counter);
-        self.nonce_counter += 1;
+        let nonce = self.next_nonce();
 
         let (ciphertext, tag) = encrypt_bytecode(&self.key, &nonce, plaintext)?;
         Ok((ciphertext, nonce, tag))
+    }
+
+    /// 每次加密都要一个从未用过的 nonce。
+    ///
+    /// 曾经是「每个 context 的 counter 都从 0 起算」——两个同 seed 的 context
+    /// 第一次加密就撞同一个 nonce + 同一把 key，即 AES-GCM 的 nonce 复用。
+    /// 现在优先取 OS 随机；`no_std` 或取不到熵时退回逐次递增的 counter
+    /// （同一个 context 内不重复，跨 context 的保证由随机路径提供）。
+    fn next_nonce(&mut self) -> [u8; NONCE_SIZE] {
+        let counter = self.nonce_counter;
+        self.nonce_counter = counter.wrapping_add(1);
+
+        #[cfg(feature = "std")]
+        {
+            if let Some(nonce) = os_random_nonce() {
+                return nonce;
+            }
+        }
+
+        derive_nonce(&self.build_seed, counter)
     }
 
     /// Decrypt bytecode

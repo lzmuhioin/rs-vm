@@ -100,17 +100,60 @@ fn read_shared_seed() -> Option<[u8; 32]> {
 // Build seed is always read from shared file written by aegis_vm build.rs
 // NOTE: derive_key() removed - WBC key derivation is now used instead.
 
-/// Derive nonce from build seed and counter
-pub fn derive_nonce(build_seed: &[u8; 32], counter: u64) -> [u8; NONCE_SIZE] {
+/// Derive nonce from build seed and a list of domain-separated 64-bit parts
+pub fn derive_nonce(build_seed: &[u8; 32], parts: &[u64]) -> [u8; NONCE_SIZE] {
     let mut mac = <HmacSha256 as Mac>::new_from_slice(build_seed)
         .expect("HMAC can take any size key");
-    mac.update(&counter.to_le_bytes());
     mac.update(NONCE_DOMAIN);
+    for part in parts {
+        mac.update(&part.to_le_bytes());
+    }
 
     let result = mac.finalize();
     let mut nonce = [0u8; NONCE_SIZE];
     nonce.copy_from_slice(&result.into_bytes()[..NONCE_SIZE]);
     nonce
+}
+
+/// 取 12 字节新鲜随机数。
+///
+/// nonce 只需**唯一**、不需保密（它随密文一起发布），所以直接用 OS 熵即可。
+#[cfg(unix)]
+fn os_random_nonce() -> Option<[u8; NONCE_SIZE]> {
+    use std::io::Read;
+    let mut file = std::fs::File::open("/dev/urandom").ok()?;
+    let mut buf = [0u8; NONCE_SIZE];
+    file.read_exact(&mut buf).ok()?;
+    Some(buf)
+}
+
+#[cfg(not(unix))]
+fn os_random_nonce() -> Option<[u8; NONCE_SIZE]> {
+    None
+}
+
+/// 给一份待加密的字节码取 nonce。
+///
+/// **不能**用 `function_id` 派生：那是 FNV-1a(函数名)，两个模块里各有一个
+/// `fn step` 就会算出同一个 id，于是两份不同的字节码用同一个 nonce + 同一把
+/// key 加密 —— AES-GCM 的 nonce 复用（两条密文异或即得明文异或，认证密钥可
+/// 被解出，tag 可伪造）。改成随机取，唯一性由 96 位随机性保证。
+fn fresh_nonce(build_seed: &[u8; 32], function_id: u64) -> [u8; NONCE_SIZE] {
+    if let Some(nonce) = os_random_nonce() {
+        return nonce;
+    }
+    // 取不到 OS 熵时退回确定性派生：进程内序号 + pid + 单调时钟，
+    // 保证同一个编译进程内不会重复
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+
+    let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+    let pid = u64::from(std::process::id());
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(0);
+    derive_nonce(build_seed, &[function_id, seq, pid, nanos])
 }
 
 /// Derive build ID from seed
@@ -174,8 +217,8 @@ pub fn encrypt_with_seed(bytecode: &[u8], function_id: u64) -> Result<EncryptedP
     // Use WBC to derive the encryption key (key-hiding)
     let key = crate::whitebox::derive_bytecode_key(&seed);
 
-    // Nonce is still HMAC-derived (no need to hide nonce)
-    let nonce = derive_nonce(&seed, function_id);
+    // Nonce 必须是全新的：随机取，不再由 function_id 派生（见 fresh_nonce 注释）
+    let nonce = fresh_nonce(&seed, function_id);
     let build_id = derive_build_id(&seed);
 
     let (ciphertext, tag) = encrypt_bytecode(&key, &nonce, bytecode)?;
@@ -408,4 +451,46 @@ pub fn get_opcode_table() -> OpcodeTable {
                This may cause opcode mismatch if build.rs uses different algorithm!");
     let seed = get_build_seed();
     OpcodeTable::generate(&seed)
+}
+
+#[cfg(test)]
+mod nonce_tests {
+    use super::*;
+
+    /// 与 lib.rs 里 fn_id 的算法一致：FNV-1a(函数名)
+    fn fnv1a(s: &str) -> u64 {
+        let mut hash = 0xcbf29ce484222325u64;
+        for byte in s.bytes() {
+            hash ^= byte as u64;
+            hash = hash.wrapping_mul(0x100000001b3);
+        }
+        hash
+    }
+
+    /// 同名函数（两个模块里各有一个 `fn step`）会算出同一个 function_id。
+    /// 如果 nonce 只由 (seed, function_id) 决定，这两份**不同**的字节码就会
+    /// 用同一个 nonce + 同一把 key 加密 —— GCM 的 nonce 复用，两条密文
+    /// 异或即得两条明文异或，且认证密钥可被解出，tag 可伪造。
+    #[test]
+    fn distinct_bytecode_with_same_function_name_must_not_reuse_nonce() {
+        let id = fnv1a("step");
+        assert_eq!(id, fnv1a("step"), "前提：同名函数 id 必然相同");
+
+        let a = encrypt_with_seed(b"\x01\x02\x03\x04\x05\x06\x07\x08", id).unwrap();
+        let b = encrypt_with_seed(b"\x11\x12\x13\x14\x15\x16\x17\x18", id).unwrap();
+
+        assert_ne!(
+            a.nonce, b.nonce,
+            "同名函数用同一 nonce 加密不同字节码 = AES-GCM nonce 复用"
+        );
+    }
+
+    /// 同一份字节码加密两次也不该撞 nonce（随机 nonce 的附带性质）。
+    #[test]
+    fn repeated_encryption_must_not_reuse_nonce() {
+        let id = fnv1a("check");
+        let a = encrypt_with_seed(b"same bytes", id).unwrap();
+        let b = encrypt_with_seed(b"same bytes", id).unwrap();
+        assert_ne!(a.nonce, b.nonce, "同一字节码两次加密复用了 nonce");
+    }
 }
