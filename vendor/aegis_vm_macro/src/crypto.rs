@@ -228,6 +228,9 @@ const BASE_OPCODES: &[u8] = &[
     0xA5,
     0xA6,
     0xA7,
+    // 末尾追加（必须与 build.rs 的 BASE_OPCODES 顺序一致）：SAR / SAR_REG_IMM
+    0x2D,
+    0xA8,
 ];
 
 /// Opcode encoding table (base -> shuffled)

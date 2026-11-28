@@ -197,7 +197,7 @@ pub(crate) fn opcode_stack_effect(op: u8) -> i32 {
         arithmetic::ADD | arithmetic::SUB | arithmetic::MUL | arithmetic::DIV
         | arithmetic::MOD | arithmetic::IDIV | arithmetic::IMOD | arithmetic::XOR
         | arithmetic::AND | arithmetic::OR | arithmetic::SHL | arithmetic::SHR
-        | arithmetic::ROL | arithmetic::ROR => -1,
+        | arithmetic::SAR | arithmetic::ROL | arithmetic::ROR => -1,
         arithmetic::NOT | arithmetic::INC | arithmetic::DEC => 0,
 
         // 比较与跳转
@@ -208,7 +208,7 @@ pub(crate) fn opcode_stack_effect(op: u8) -> i32 {
         control::INC_REG | control::ADD_REG_IMM | control::ADD_REG_REG
         | control::MUL_REG_IMM | control::MUL_REG_REG | control::XOR_REG_REG
         | control::AND_REG_REG | control::AND_REG_IMM | control::XOR_REG_IMM
-        | control::SHR_REG_IMM | control::NATIVE_READ_REG => 0,
+        | control::SHR_REG_IMM | control::SAR_REG_IMM | control::NATIVE_READ_REG => 0,
 
         // 类型转换：都是弹 1 压 1
         convert::SEXT8 | convert::SEXT16 | convert::SEXT32 | convert::TRUNC8

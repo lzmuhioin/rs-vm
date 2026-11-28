@@ -113,6 +113,10 @@ pub fn w_shr(s: &mut VmState, _: &NativeRegistry) -> VmResult<()> {
     super::handle_shr(s)
 }
 #[inline(always)]
+pub fn w_sar(s: &mut VmState, _: &NativeRegistry) -> VmResult<()> {
+    super::handle_sar(s)
+}
+#[inline(always)]
 pub fn w_not(s: &mut VmState, _: &NativeRegistry) -> VmResult<()> {
     super::handle_not(s)
 }
@@ -221,6 +225,11 @@ pub fn w_xor_reg_reg(s: &mut VmState, _: &NativeRegistry) -> VmResult<()> {
 #[inline(always)]
 pub fn w_shr_reg_imm(s: &mut VmState, _: &NativeRegistry) -> VmResult<()> {
     super::handle_shr_reg_imm(s)
+}
+
+#[inline(always)]
+pub fn w_sar_reg_imm(s: &mut VmState, _: &NativeRegistry) -> VmResult<()> {
+    super::handle_sar_reg_imm(s)
 }
 
 #[inline(always)]
@@ -539,6 +548,7 @@ pub const HANDLER_TABLE: [Handler; 256] = {
     table[0x2A] = w_ror;
     table[0x2B] = w_inc;
     table[0x2C] = w_dec;
+    table[0x2D] = w_sar;
     table[0x46] = w_div;
     table[0x47] = w_mod;
     table[0x48] = w_idiv;
@@ -570,6 +580,7 @@ pub const HANDLER_TABLE: [Handler; 256] = {
     table[0xA5] = w_and_reg_reg;
     table[0xA6] = w_and_reg_imm;
     table[0xA7] = w_native_read_reg;
+    table[0xA8] = w_sar_reg_imm;
 
     // Special (0x40-0x45)
     table[0x40] = w_nop;

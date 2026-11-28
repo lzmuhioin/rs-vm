@@ -77,6 +77,18 @@ pub fn handle_shr(state: &mut VmState) -> VmResult<()> {
     state.push(result)
 }
 
+/// SAR: Pop 2, push 算术右移（高位补符号位）
+///
+/// 与 SHR 的唯一区别是按 `i64` 解释操作数：`wrapping_shr` 对 `i64` 是算术移位，
+/// 且移位量同样按 64 取模，所以其余契约（栈效果、ZF、不 panic）与 SHR 逐字一致。
+pub fn handle_sar(state: &mut VmState) -> VmResult<()> {
+    let b = state.pop()?;
+    let a = state.pop()?;
+    let result = (a as i64).wrapping_shr(b as u32) as u64;
+    state.set_zero_flag(result);
+    state.push(result)
+}
+
 /// NOT: Pop 1, push bitwise NOT
 pub fn handle_not(state: &mut VmState) -> VmResult<()> {
     let a = state.pop()?;
@@ -233,6 +245,16 @@ pub fn handle_shr_reg_imm(state: &mut VmState) -> VmResult<()> {
     let idx = state.read_u8()?;
     let imm = state.read_u32()?;
     let result = state.get_reg(idx)?.wrapping_shr(imm);
+    state.set_reg(idx, result)?;
+    state.set_zero_flag(result);
+    Ok(())
+}
+
+/// SAR_REG_IMM: `r = r >> imm`（算术右移，fused, ZF only）
+pub fn handle_sar_reg_imm(state: &mut VmState) -> VmResult<()> {
+    let idx = state.read_u8()?;
+    let imm = state.read_u32()?;
+    let result = (state.get_reg(idx)? as i64).wrapping_shr(imm) as u64;
     state.set_reg(idx, result)?;
     state.set_zero_flag(result);
     Ok(())

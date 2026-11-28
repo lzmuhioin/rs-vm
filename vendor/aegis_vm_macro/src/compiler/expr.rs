@@ -192,8 +192,9 @@ impl Compiler {
                 left_res?;
                 right_res?;
 
-                // 除法/取模要在 IDIV 与 DIV 之间选一个；类型不可知时不许猜（见 check_sign_known）
-                if matches!(binary.op, BinOp::Div(_) | BinOp::Rem(_)) {
+                // 除法/取模要选 IDIV/DIV，右移要选 SAR/SHR —— 都依赖「是否有符号」，
+                // 类型不可知时一律不许猜（见 check_sign_known）
+                if matches!(binary.op, BinOp::Div(_) | BinOp::Rem(_) | BinOp::Shr(_)) {
                     self.check_sign_known(&[&binary.left, &binary.right])?;
                 }
 
@@ -226,7 +227,15 @@ impl Compiler {
                     BinOp::BitAnd(_) => self.emit_and(),
                     BinOp::BitOr(_) => self.emit_or(),
                     BinOp::Shl(_) => self.emit_shl(),
-                    BinOp::Shr(_) => self.emit_shr(),
+                    BinOp::Shr(_) => {
+                        // i64 的 >> 是算术移位（高位补符号位）。用 SHR（逻辑移位）处理
+                        // `-8 >> 1` 会得到 9223372036854775804 而不是 -4，且毫无提示。
+                        if use_signed {
+                            self.emit_sar()
+                        } else {
+                            self.emit_shr()
+                        }
+                    }
 
                     // Logical (same as bitwise for 0/1 values)
                     BinOp::And(_) => self.emit_and(),
@@ -1321,7 +1330,14 @@ impl Compiler {
                     match b.op {
                         BinOp::Add(_) => self.emit_add_reg_imm(dst, imm as u32),
                         BinOp::Mul(_) => self.emit_mul_reg_imm(dst, imm as u32),
-                        BinOp::Shr(_) => self.emit_shr_reg_imm(dst, imm as u32),
+                        BinOp::Shr(_) => {
+                            // 与栈式形态同一条判据：有符号走算术右移
+                            if self.is_signed_expr(&b.left) {
+                                self.emit_sar_reg_imm(dst, imm as u32)
+                            } else {
+                                self.emit_shr_reg_imm(dst, imm as u32)
+                            }
+                        }
                         BinOp::BitXor(_) => self.emit_xor_reg_imm(dst, imm as u32),
                         BinOp::BitAnd(_) => self.emit_and_reg_imm(dst, imm as u32),
                         // 没有对应的寄存器形态：退回栈式求值再取结果，

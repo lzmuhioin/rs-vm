@@ -40,6 +40,8 @@ pub mod arithmetic {
     pub const ROR: u8 = 0x2A;
     pub const INC: u8 = 0x2B;
     pub const DEC: u8 = 0x2C;
+    /// 算术右移（i64，高位补符号位）。末尾追加，值取算术段里唯一连续空位。
+    pub const SAR: u8 = 0x2D;
     pub const DIV: u8 = 0x46;
     pub const MOD: u8 = 0x47;
     pub const IDIV: u8 = 0x48;
@@ -73,6 +75,8 @@ pub mod control {
     pub const XOR_REG_REG: u8 = 0xA2;
     /// SHR_REG_IMM: `r = r >> imm`（寄存器形态，末尾追加）
     pub const SHR_REG_IMM: u8 = 0xA3;
+    /// SAR_REG_IMM: `r = r >> imm`（算术右移，寄存器形态，末尾追加）
+    pub const SAR_REG_IMM: u8 = 0xA8;
     /// XOR_REG_IMM: `r = r ^ imm`（寄存器形态，末尾追加）
     pub const XOR_REG_IMM: u8 = 0xA4;
     /// AND_REG_REG: `dst = a & b`（寄存器形态，末尾追加）

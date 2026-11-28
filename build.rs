@@ -796,6 +796,12 @@ const BASE_OPCODES: &[(& str, &str, u8)] = &[
     ("fused", "AND_REG_REG", 0xA5),
     ("fused", "AND_REG_IMM", 0xA6),
     ("fused", "NATIVE_READ_REG", 0xA7),
+    // 末尾追加（顺序必须与 vendor/aegis_vm_macro/src/crypto.rs 逐项一致）。
+    // 单独开一个 category：下面这个生成器按「category 连续段」开模块，
+    // 若在这里写 ("arithmetic", ...) 会重复生成 `mod arithmetic`（E0428），
+    // 而要避免重复就得把 SAR 插到前面算术块中间——那会打乱后续 opcode 的置换分片。
+    ("sar", "SAR", 0x2D),
+    ("sar", "SAR_REG_IMM", 0xA8),
 ];
 
 /// Critical opcodes that get handler duplication (alias opcodes)

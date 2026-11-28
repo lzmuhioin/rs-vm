@@ -375,7 +375,15 @@ impl Compiler {
             BinOp::BitAndAssign(_) => self.emit_and(),
             BinOp::BitOrAssign(_) => self.emit_or(),
             BinOp::ShlAssign(_) => self.emit_shl(),
-            BinOp::ShrAssign(_) => self.emit_shr(),
+            // `>>=` 同样要区分算术/逻辑移位（与二元 `x >> y` 共用判据）
+            BinOp::ShrAssign(_) => {
+                self.check_sign_known(&[target])?;
+                if self.is_signed_expr(target) {
+                    self.emit_sar()
+                } else {
+                    self.emit_shr()
+                }
+            }
             _ => return Err(CompileError(format!("Unsupported assignment operator: {:?}", op))),
         }
 

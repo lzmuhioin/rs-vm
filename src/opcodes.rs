@@ -97,6 +97,14 @@ pub mod arithmetic {
     /// Format: SHR
     pub const SHR: u8 = 0x27;
 
+    /// Pop 2, push **arithmetic** right shift (a >> b, 高位补符号位)
+    /// Format: SAR
+    ///
+    /// SHR 是逻辑移位（高位补 0），用它处理 `i64` 会把 `-8 >> 1` 算成
+    /// 9223372036854775804 而不是 -4。进位值 0x2D 是算术段里唯一连续的空位
+    /// （0x2C 是 DEC），不影响任何既有 opcode 的取值。
+    pub const SAR: u8 = 0x2D;
+
     /// Pop 1, push bitwise NOT
     /// Format: NOT
     pub const NOT: u8 = 0x28;
@@ -530,6 +538,7 @@ pub fn opcode_name(op: u8) -> &'static str {
         arithmetic::MOD => "MOD",
         arithmetic::IDIV => "IDIV",
         arithmetic::IMOD => "IMOD",
+        arithmetic::SAR => "SAR",
 
         control::CMP => "CMP",
         control::JMP => "JMP",

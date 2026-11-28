@@ -102,6 +102,7 @@ fn mnemonic(op: u8) -> &'static str {
         0x2A => "ROR",
         0x2B => "INC",
         0x2C => "DEC",
+        0x2D => "SAR",
         0x30 => "CMP",
         0x31 => "JMP",
         0x32 => "JZ",
@@ -179,6 +180,7 @@ fn mnemonic(op: u8) -> &'static str {
         0xA5 => "AND_REG_REG",
         0xA6 => "AND_REG_IMM",
         0xA7 => "NATIVE_READ_REG",
+        0xA8 => "SAR_REG_IMM",
         0xF0 => "NATIVE_CALL",
         0xF1 => "NATIVE_READ",
         0xF2 => "NATIVE_WRITE",
@@ -591,6 +593,11 @@ impl Compiler {
         self.emit_op(arithmetic::SHR);
     }
 
+    /// Emit SAR instruction (算术右移，高位补符号位)
+    pub(crate) fn emit_sar(&mut self) {
+        self.emit_op(arithmetic::SAR);
+    }
+
     /// Emit ROL instruction
     pub(crate) fn emit_rol(&mut self) {
         self.emit_op(arithmetic::ROL);
@@ -982,6 +989,14 @@ impl Compiler {
 
     pub(crate) fn emit_shr_reg_imm(&mut self, reg: u8, imm: u32) {
         self.emit_op(control::SHR_REG_IMM);
+        self.emit(reg);
+        for b in imm.to_le_bytes() {
+            self.emit(b);
+        }
+    }
+
+    pub(crate) fn emit_sar_reg_imm(&mut self, reg: u8, imm: u32) {
+        self.emit_op(control::SAR_REG_IMM);
         self.emit(reg);
         for b in imm.to_le_bytes() {
             self.emit(b);
