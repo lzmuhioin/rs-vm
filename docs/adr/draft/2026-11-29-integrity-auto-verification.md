@@ -150,24 +150,36 @@ Paranoid 档只生成 `static REGIONS`，其余交给运行时；`panic!("E05:{:
 6. **FNV 的防护边界**：只发现静态补丁，不抗主动伪造（见备选方案最后一条）。决议与 README 都要
    写清这一点，避免「有完整性校验」被读成「防篡改」。
 
+## 性能验收：ABBA 端到端对照（已做）
+
+**方法**（可复现）：两个隔离 worktree，`a960266`（改动前）与 `d5e5237`（改动后），同一份 bench 源码
+（`#[vm_protect(level = "paranoid")]` 的小函数与多语句大函数，各跑 50 000 次 × 5 轮取最小值）。
+
+- 两版都用同一个 `ANTICHEAT_BUILD_KEY`（HMAC 派生固定 seed）加 `SOURCE_DATE_EPOCH=0` 构建 —— 固定 seed ⇒ opcode 置换、
+  填充、字节码长度完全一致，排除「两次构建恰好编出不同字节码」这个混杂因素；
+- `--release`、`taskset -c 6`、`--test-threads=1`，执行顺序 **A B B A**。
+
+| 负载 | 改动前 (A1/A2) | 改动后 (B1/B2) | 变化 |
+|---|---|---|---|
+| 小函数（1–2 个 region） | 611.2 / 621.0 ns | 522.9 / 523.2 ns | **−15.1%**（省 93.1 ns/次） |
+| 大函数（多 region，字节码数百字节） | 6189.0 / 6239.9 ns | 5228.6 / 5437.0 ns | **−14.2%**（省 881.6 ns/次） |
+
+- **功能等价性**：四次运行打印的累加校验和完全一致（small `501500`，large `345304696328032072`），
+  说明省掉的是重复工作，不是行为。
+- **噪声量级**：同版本两次运行最大相差 1.6%（A: 611.2 vs 621.0），而 A/B 差异 14–15%，远大于噪声。
+- **一次踩坑（写下来防复发）**：第一轮没固定 `ANTICHEAT_BUILD_KEY`，两版各自随机 seed ⇒ 字节码不同，
+  小函数甚至测出「改动后 +5%」的反向结果。**对比两版二进制必须固定 seed**，否则测的是两个不同程序。
+- 「被移除的那部分工作」的直接微测（`StaticIntegrity::verify` 在 495 字节 / 8 region 上
+  **393.4 ns/次**，而同一份字节码一次 `execute` 是 1769.2 ns）与端到端数字同量级，互相印证。
+  参考：解释器每次调用固定成本 47 ns，这份重复校验是它的 8 倍。
+
 ## 未完成项（据实记录，别当已验收）
 
-1. **ABBA 端到端对照没做，但「被移除的工作量」已实测**：
-   `taskset -c 6`、release、20 000 次取均值，样本为 495 字节 / 8 个 region 的字节码：
-
-   | 项 | 实测 |
-   |---|---|
-   | `StaticIntegrity::verify`（＝原先每次调用重算的那份工作） | **393.4 ns/次** |
-   | 同一份字节码跑一次 `execute`（约 125 条指令） | 1769.2 ns/次 |
-   | 原先每个 paranoid 调用白付 | **393.4 ns，占该调用总耗时 18.2%** |
-
-   参考：解释器每次调用的固定成本才 47 ns，也就是说这份重复校验是固定成本的 8 倍。
-   结构性事实（读 `vendor/aegis_vm_macro/src/lib.rs` 的 `integrity_verify` 片段可核对）：
-   该循环已从 `call_once` 之外挪进 `__aegis_decrypt()` 内，所以这 393 ns 现在每个进程只付一次。
-   **仍未做的是两版二进制的 ABBA 端到端对照**（需要两次完整构建），本决议不把它算作已验收。
-2. **`PerCall` 没有单独 API**。现状是：宏路径 = `Once`（进 `call_once`）；`execute_verified`
+1. **`PerCall` 没有单独 API**。现状是：宏路径 = `Once`（进 `call_once`）；`execute_verified`
    每次调用都会校验（天然等于 `PerCall`）。没有额外的 `execute_verified_per_call`，
    也没有 `IntegrityMode` 枚举——需要时再加，避免现在造没有消费者的开关。
-3. **`StaticIntegrity::verify` 没有 full-hash 快速路径**：它没有 `full_hash` 字段，直接逐 region
+2. **`StaticIntegrity::verify` 没有 full-hash 快速路径**：它没有 `full_hash` 字段，直接逐 region
    比对（O(n)）。宏路径上 full hash 已在调用它之前校验过，所以重复的 O(n) 只发生一次。
    API 路径若将来需要「先比 full hash 再定位」，得给 `StaticIntegrity` 加 `full_hash` 字段。
+3. **ABBA 只在一台机器上跑过**（Debian 13 / 8 核 / 单次 A B B A 序列）。跨架构（aarch64、wasm32）
+   未测，别把 14–15% 当成普适数字。
