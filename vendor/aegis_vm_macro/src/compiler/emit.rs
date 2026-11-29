@@ -416,6 +416,9 @@ impl Compiler {
         // 记成「注入」后，剩下的缺口只可能是真正的未知——自检才有效力。
         let shuffled = self.opcode_table.encode(base_opcode);
         self.bytecode.push(shuffled);
+        // 记「最后一条真指令」——finalize 判断要不要补 HALT 只能用这个，
+        // 用字节比会撞上恰好等于 HALT 值的操作数（见字段文档）。
+        self.last_base_op = Some(base_opcode);
 
         // 编译期栈平衡断言：逻辑指令的唯一出口在这里，栈账也记在这里
         // （表在 compiler/stackcheck.rs，逐条对着 src/handlers 的实现核过）。

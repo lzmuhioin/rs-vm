@@ -224,6 +224,14 @@ pub struct Compiler {
     /// 248..=255 是保留区（表达式临时池 248..=253、MBA 草稿 254/255、方法参数 250/251），
     /// 不参与置换；置换只在前 248 个槽内进行。
     pub(crate) slot_perm: [u8; 256],
+    /// 最后一条**经 `emit_op` 发射**的 base opcode
+    ///
+    /// `finalize()` 靠它判断「末尾是不是已经有 HALT」。不能用「最后一个字节等于
+    /// `exec::HALT`」来判：最后一条常是 `PUSH_REG <寄存器字节>`，而这个操作数字节
+    /// 完全可能恰好等于 HALT 的值（槽位置换后某些槽的编码值就是 0xFF），
+    /// 于是 HALT 不再补发、函数被截断在 `PUSH_REG` 上——VM 走到代码末尾正常退出，
+    /// 返回值恒为 0。实测就是这么炸的（`if_shape_bisect::t_d_nested_block`）。
+    pub(crate) last_base_op: Option<u8>,
     /// Current input buffer offset for next argument
     pub(crate) next_arg_offset: usize,
     /// Label name -> bytecode offset for jumps
@@ -296,6 +304,7 @@ impl Compiler {
             var_types: BTreeMap::new(),
             struct_defs: BTreeMap::new(),
             next_local_reg: 0,
+            last_base_op: None,
             slot_perm: {
                 // 恒等起步；真正洗牌在 `seed_slot_permutation`（拿到函数名之后）
                 let mut perm = [0u8; 256];
@@ -679,7 +688,7 @@ impl Compiler {
     pub(crate) fn finalize(&mut self) -> Result<Vec<u8>, CompileError> {
         self.apply_fixups()?;
 
-        if self.bytecode.is_empty() || self.bytecode.last().copied() != Some(exec::HALT) {
+        if self.last_base_op != Some(exec::HALT) {
             self.emit_op(exec::HALT);
         }
 
@@ -1094,6 +1103,40 @@ mod fused_fallback_tests {
         assert!(
             masks.len() > 1,
             "encode_reg 是常数异或掩码，攻击者一次拟合就能还原全部寄存器号"
+        );
+    }
+}
+
+/// 末尾 HALT 的补发判据：不能用「最后一个字节」冒充「最后一条指令」。
+///
+/// 真实事故：`PUSH_REG <寄存器字节>` 是函数体最后一条，槽位置换后某个槽的编码值
+/// 恰好是 `0xFF`（= `exec::HALT` 的 base 值），`finalize()` 于是认为 HALT 已在，
+/// 不再补发 —— 函数被截断，VM 走到代码末尾正常退出、返回值恒为 0。
+/// 只要构建 seed 一变就可能复发，所以这条用例必须走 `emit_op(PUSH_REG)` 的路径，
+/// 不能靠「编译一个函数碰巧撞上」。
+#[cfg(test)]
+mod finalize_halt_tests {
+    use super::*;
+
+    #[test]
+    fn halt_is_appended_even_when_last_operand_byte_equals_halt() {
+        let mut c = Compiler::with_options(false, false);
+        c.stack_check = false;
+        c.emit_op(crate::opcodes::stack::PUSH_REG);
+        // 故意写一个等于 HALT base 值的寄存器字节
+        c.emit(crate::opcodes::exec::HALT);
+        let code = c.finalize().expect("finalize");
+
+        let halt_encoded = c.opcode_table.encode(crate::opcodes::exec::HALT);
+        assert_eq!(
+            code.len(),
+            3,
+            "PUSH_REG + 操作数 + HALT 应为 3 字节；少了 HALT 说明补发被跳过"
+        );
+        assert_eq!(
+            code.last().copied(),
+            Some(halt_encoded),
+            "末字节必须是编码后的 HALT，而不是恰好等于 HALT 值的操作数"
         );
     }
 }
