@@ -1,75 +1,101 @@
 # 决策记录: IntegrityTable / verify_hash 接入解释器自动校验（立项）
 
-Status: draft — 未实施。目标是把完整性校验从「宏生成的内联重算 + panic」收进解释器，做到
-**一次校验、fail-closed、不泄漏区域号**，并让 `src/integrity.rs` 的公开 API 真正有消费者。
+Status: draft — **主体已实施**（`StaticIntegrity` + `execute_verified` + 宏侧校验搬进 `call_once`
++ 失败走 `IntegrityFailed`）；未完成的只有「ABBA 性能验收」与「`PerCall` 显式 API」两项，
+写在下面「未完成项」里，不许当成本决议已验收。
 
 ## 问题
 
-### 现状：两套半成品，谁都没接到解释器上
+### 现状：校验其实已经有两层，但一层错、一层是死代码
 
-1. **`src/integrity.rs` 是死代码**：`IntegrityTable::new/verify/verify_quick/verify_region`、
+**已接入的（此前立项时判断有误，此处据代码更正）**：`vendor/aegis_vm_macro/src/lib.rs` 生成的
+`__aegis_decrypt()` 里，**所有保护档位**都会在解密后做一次 full-hash 校验
+（`compute_hash(&decrypted) != INTEGRITY_HASH` → `Err(VmError::InvalidBytecode)`），
+而且它位于 `DECRYPTED.call_once(..)` 内，**本来就是每进程一次**。这一层是好的，保留。
+
+**真正的缺口**：
+
+1. **区域级校验每调用一次就全量重算**：同一文件 `vendor/aegis_vm_macro/src/lib.rs:296-315`，
+   仅 Paranoid 档生成 `REGION_STARTS / REGION_ENDS / REGION_HASHES` 三个 static，然后
+   **每次调用**都 `for i in 0..num_regions { compute_hash(&bytecode[start..end]) != REGION_HASHES[i] }`，
+   不匹配就 `panic!("E05:{:02x}", i)`。这段循环在 `call_once` **之外**，所以每次调用都跑。
+   以 64 字节 region、500 字节函数计，每次调用要重算 8 个 region ≈ 500 次字节迭代——而解释器
+   自身的固定成本才 47 ns（见 `docs/adr/accepted/2026-11-23-superinstruction-fused-condition-and-increment.md`）。
+2. **失败用 `panic!` 且 `E05:{:02x}` 泄漏区域号**：panic 可被 `catch_unwind` 吞掉；错误串直接告诉
+   攻击者「第几个 64 字节区域被改了」，等于给出二分定位的起点。
+3. **`VmError::IntegrityFailed = 7` 没人用**：完整性失败现在报成 `InvalidBytecode`，与
+   「格式不认识 / 解密失败」混在一个码里，既无法区分「产物被改」与「产物不匹配」，也无法在
+   诊断时分离这两类问题。
+4. **`src/integrity.rs` 仍是死代码**：`IntegrityTable::new/verify/verify_quick/verify_region`、
    `compute_hash`、`verify_hash` 都实现了（region 默认 64 字节、`MAX_REGIONS = 256`、FNV-1a 且
    常数按构建种子派生），但**没有任何运行时消费者**——全仓只有 `src/lib.rs:95` 的 re-export
    和 `src/lib.rs:14` 的一句文档注释提到它。README 的「保护范围」表因此如实写着
    「region hash 表：解释器不自动校验」。
-2. **真正在跑的是宏生成的内联代码**：`vendor/aegis_vm_macro/src/lib.rs:296-315`，**仅 Paranoid 档**
-   生成 `REGION_STARTS / REGION_ENDS / REGION_HASHES` 三个 static，然后**每次调用**都
-   `for i in 0..num_regions { aegis_vm::compute_hash(&bytecode[start..end]) != REGION_HASHES[i] }`，
-   不匹配就 `panic!("E05:{:02x}", i)`。
-3. **`BytecodeFlags::HasIntegrity` 只是个标志位**：`bytecode.rs` 会在 Medium 及以上置位、
-   `has_integrity()` 能读，但**没有任何代码分支依赖它做校验**。Standard 档等于「带着标志位不校验」。
+5. **`BytecodeFlags::HasIntegrity` 只是个标志位**：`bytecode.rs` 会在 Medium 及以上置位、
+   `has_integrity()` 能读，但**没有任何代码分支依赖它**。
 
-### 这套现状的四个具体缺陷
+### 另一个约束：受保护函数的边界没有 Result
 
-*   **每次调用 O(字节数)**：校验循环在生成函数体内，跟着每次调用跑。以 64 字节 region、500 字节
-    函数计，每次调用要重算 8 个 region ≈ 500 次字节迭代——而解释器自己的固定成本才 47 ns
-    （见 `docs/adr/accepted/2026-11-23-superinstruction-fused-condition-and-increment.md`），
-    校验开销与「被保护函数的固定成本」同量级甚至更高。这不是安全换性能，是白付。
-*   **失败用 `panic!`**：可被 `catch_unwind` 吞掉，宿主一旦兜住 panic，攻击者就拿到「校验失败但程序
-    继续跑」的路径；`no_std` / `wasm32` 下 panic 语义还与宿主绑定，行为不一致。
-    `VmError::IntegrityFailed = 7` 早就在 `src/error.rs` 里，却没被用在这条路径上。
-*   **`E05:{:02x}` 泄漏区域号**：错误串直接告诉攻击者「第几个 64 字节区域被改了」，
-    等于给出二分定位的起点。
-*   **只在 Paranoid 档生效**：Standard 档的字节码被静态补丁后没有任何检测，
-    而 README 的性能表把 Standard 当作默认推荐档——默认档没有完整性保护这一条，文档没说清。
+`#[vm_protect]` 生成的函数签名是 `fn(..) -> T`，不是 `-> Result<T>`。所以「校验失败」在**宏生成的
+路径上**只能变成 panic（现状是 `expect("E02")` / 裸 `panic!`）；能返回 `VmResult` 的只有
+「用户自己调 `execute*`」这条 API 路径。本决议必须把这个约束讲清楚，不能承诺做不到的
+「宏路径 fail-closed 返回 Err」。
 
 ## 提案
 
-### 1. 校验点搬到解释器：解密之后、首次执行之前
+### 1. 区域校验搬进 `call_once`：每进程一次，不再每调用一次
 
-`crypto/bytecode` 解密成功后、`engine` 取第一条指令之前做一次校验，结果缓存
-（沿用现有 `SpinOnce` 机制，和「解密后字节码缓存」同一处），**同一份产物在一个进程内只校验一次**。
-理由：校验的目的是「发现静态补丁」，补丁发生在产物落地到加载之间，一次足够；重复校验只是在热路径
-上白付 CPU。
+生成代码里，把现在**在 `call_once` 之外**的区域校验循环移进 `__aegis_decrypt()`（它已经在
+`call_once` 内），与已有的 full-hash 校验放在一起。效果：一个进程内每份产物只校验一次，
+热路径上的 O(字节数) 直接消失。
 
-### 2. 表由调用方传入，不改字节码格式
+### 2. 校验逻辑收进运行时，宏只传表
 
-新增 `execute_verified(code, input, &IntegrityTable)`（以及带 native/async 的对应版本），
-表由宏在生成代码里给出（把现在那三个 static 合成一个 `&IntegrityTable` 常量）。
-**不动字节码头部格式**：表若放进加密头部，解密前读不到、解密后又需要先校验才能信这块数据
-（鸡生蛋），而放明文头部等于把「哪里被校验」白送。
+`src/integrity.rs` 已有 `IntegrityTable`（`Vec<RegionInfo>`，堆分配，`no_std` 下靠 `alloc`），
+但宏生成的是 `static` 常量，不能直接构造 `Vec`。因此新增一个 **const 友好**的静态视图：
 
-### 3. 失败一律 fail-closed，错误码不含区域号
+```rust
+pub struct StaticIntegrity {
+    pub regions: &'static [RegionInfo],
+    pub region_size: usize,
+}
+impl StaticIntegrity {
+    pub const fn new(regions: &'static [RegionInfo], region_size: usize) -> Self;
+    pub fn verify(&self, bytecode: &[u8]) -> Result<(), IntegrityError>;
+}
+```
 
-校验失败返回 `Err(VmError::IntegrityFailed)`，**不解密成可执行态、不执行、不返回结果**；
-区域号只在 `cfg(debug_assertions)` + `AEGIS_INTEGRITY_TRACE=1` 下打日志，产物里的错误码恒为 7。
-`E05:{:02x}` 从生成代码里删掉。
+宏生成 `static REGIONS: [RegionInfo; N]`，把 `StaticIntegrity::new(&REGIONS, 64)` 传给运行时。
+这样 `src/integrity.rs` 第一次有了真实消费者，宏里那段手写 `for` + `compute_hash` 删掉。
 
-### 4. 分级：`Once` 默认，`PerCall` 留给偏执场景
+### 3. 失败走 `IntegrityFailed`，错误码不含区域号
 
-`IntegrityMode::{Off, Once, PerCall}`：Debug 档 `Off`；Standard / Paranoid 档 `Once`；
-`PerCall` 只给明确要求的场景（每次调用重算，代价写在文档里）。默认值按保护等级推导，
-不引入新的用户开关。
+- `__aegis_decrypt()` 内校验失败 → `Err(VmError::IntegrityFailed)`（不再借 `InvalidBytecode`）；
+- 生成代码的 `expect("E02")` 保持**通用**码（不带区域号），区域号只在
+  `cfg(debug_assertions)` + `AEGIS_INTEGRITY_TRACE=1` 时打日志；
+- 用户自己调 API 的路径（`execute_verified`）直接返回 `Err(IntegrityFailed)`，不 panic。
 
-### 5. 校验内容：region 表为主，full hash 做快速路径
+### 4. API 路径：`execute_verified`
 
-`IntegrityTable::verify()` 已经同时有 full_hash 与 region 表：先比 full_hash（一次 O(n)，
-不匹配再逐 region 定位），命中即返回。这样正常情况下只付一次 O(n)，且**只在失败时**才付定位成本。
+对不经过宏、自己持有明文字节码的用户，提供
+`pub fn execute_verified(code: &[u8], input: &[u8], integrity: &StaticIntegrity) -> VmResult<u64>`：
+校验失败返回 `Err(IntegrityFailed)` 且**不进入执行循环**；校验通过则等价于 `execute`。
 
-### 6. 宏侧：只生成表，不再生成校验代码
+### 5. 分级开关
 
-Paranoid 档生成 `IntegrityTable` 常量并交给运行时；**删掉生成的 for 循环与 panic**。
-语义上是从「每调用校验一次」变成「每进程校验一次」——这是**收紧**（见风险第 3 条）。
+`IntegrityMode::{Off, Once, PerCall}`：Debug 档 `Off`（生成代码里不带表）；
+Standard / Paranoid 档 `Once`（进 `call_once`）；`PerCall` 只保留给明确要求的场景，
+用 `execute_verified_per_call` 之类显式 API，不做默认。默认值按保护等级推导，不加用户开关。
+
+### 6. 校验内容：full hash 做快速路径，region 表做定位
+
+已有 full-hash 先比（一次 O(n)）；不匹配时再逐 region 比对，**仅用于诊断日志**，
+产物中的错误码不变。这样正常路径只付一次 O(n)，定位成本只在失败时付。
+
+### 7. 宏侧删除手写校验代码
+
+Paranoid 档只生成 `static REGIONS`，其余交给运行时；`panic!("E05:{:02x}")` 整段删除。
+语义从「每调用校验」变成「每进程校验一次」——这是**收紧**（见风险第 3 条）。
 
 ## 备选方案
 
@@ -123,3 +149,25 @@ Paranoid 档生成 `IntegrityTable` 常量并交给运行时；**删掉生成的
    后续改其字段（如换哈希算法）属破坏性变更，需要 semver 说明。
 6. **FNV 的防护边界**：只发现静态补丁，不抗主动伪造（见备选方案最后一条）。决议与 README 都要
    写清这一点，避免「有完整性校验」被读成「防篡改」。
+
+## 未完成项（据实记录，别当已验收）
+
+1. **ABBA 端到端对照没做，但「被移除的工作量」已实测**：
+   `taskset -c 6`、release、20 000 次取均值，样本为 495 字节 / 8 个 region 的字节码：
+
+   | 项 | 实测 |
+   |---|---|
+   | `StaticIntegrity::verify`（＝原先每次调用重算的那份工作） | **393.4 ns/次** |
+   | 同一份字节码跑一次 `execute`（约 125 条指令） | 1769.2 ns/次 |
+   | 原先每个 paranoid 调用白付 | **393.4 ns，占该调用总耗时 18.2%** |
+
+   参考：解释器每次调用的固定成本才 47 ns，也就是说这份重复校验是固定成本的 8 倍。
+   结构性事实（读 `vendor/aegis_vm_macro/src/lib.rs` 的 `integrity_verify` 片段可核对）：
+   该循环已从 `call_once` 之外挪进 `__aegis_decrypt()` 内，所以这 393 ns 现在每个进程只付一次。
+   **仍未做的是两版二进制的 ABBA 端到端对照**（需要两次完整构建），本决议不把它算作已验收。
+2. **`PerCall` 没有单独 API**。现状是：宏路径 = `Once`（进 `call_once`）；`execute_verified`
+   每次调用都会校验（天然等于 `PerCall`）。没有额外的 `execute_verified_per_call`，
+   也没有 `IntegrityMode` 枚举——需要时再加，避免现在造没有消费者的开关。
+3. **`StaticIntegrity::verify` 没有 full-hash 快速路径**：它没有 `full_hash` 字段，直接逐 region
+   比对（O(n)）。宏路径上 full hash 已在调用它之前校验过，所以重复的 O(n) 只发生一次。
+   API 路径若将来需要「先比 full hash 再定位」，得给 `StaticIntegrity` 加 `full_hash` 字段。

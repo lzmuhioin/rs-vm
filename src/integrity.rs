@@ -150,6 +150,73 @@ impl IntegrityTable {
     }
 }
 
+/// 编译期生成的**静态**完整性表（`const` 友好）。
+///
+/// 为什么需要它：`IntegrityTable` 内部是 `Vec<RegionInfo>`（堆分配），而宏生成的是
+/// `static` 常量数组，构造不出 `Vec`。这个类型只借一个 `'static` 切片 + region 大小，
+/// 可以在 `static`/`const` 上下文里直接建出来，供生成的代码零成本传给运行时。
+///
+/// 与 `IntegrityTable` 的关系：前者用于「数据在运行时才知道」的场景（动态构造），
+/// 后者用于「表在编译期就算好、写进产物」的场景（`#[vm_protect]` 生成代码）。
+#[derive(Debug, Clone, Copy)]
+pub struct StaticIntegrity {
+    /// 编译期算好的区域表
+    pub regions: &'static [RegionInfo],
+    /// 切分区域时用的字节数（仅用于诊断与自检，校验本身按 `regions` 里的 start/end）
+    pub region_size: usize,
+}
+
+impl StaticIntegrity {
+    /// 构造。`const` 保证它能出现在 `static` 初始化里。
+    pub const fn new(regions: &'static [RegionInfo], region_size: usize) -> Self {
+        Self {
+            regions,
+            region_size,
+        }
+    }
+
+    /// 校验字节码是否与表一致。
+    ///
+    /// 语义（与 `IntegrityTable::verify` 保持同口径）：
+    /// - 逐区域比哈希，第一个不匹配立即返回 `RegionTampered`；
+    /// - 表覆盖的末尾必须**正好**是字节码末尾，否则 `SizeMismatch`
+    ///   —— 这样「截断产物」也会被拦，而不是只看前缀；
+    /// - 空表只接受空字节码（没有可校验内容时不得放行任意字节）。
+    pub fn verify(&self, bytecode: &[u8]) -> Result<(), IntegrityError> {
+        for (idx, region) in self.regions.iter().enumerate() {
+            let start = region.start as usize;
+            let end = region.end as usize;
+            if end > bytecode.len() || start > end {
+                return Err(IntegrityError::SizeMismatch {
+                    expected: end,
+                    actual: bytecode.len(),
+                });
+            }
+            let actual_hash = fnv1a_hash(&bytecode[start..end]);
+            if actual_hash != region.hash {
+                return Err(IntegrityError::RegionTampered {
+                    region_index: idx,
+                    start,
+                    end,
+                    expected_hash: region.hash,
+                    actual_hash,
+                });
+            }
+        }
+
+        // 表必须覆盖到末尾：截断的产物不能被当成「前缀校验通过」。
+        let covered = self.regions.last().map_or(0, |r| r.end as usize);
+        if covered != bytecode.len() {
+            return Err(IntegrityError::SizeMismatch {
+                expected: covered,
+                actual: bytecode.len(),
+            });
+        }
+
+        Ok(())
+    }
+}
+
 /// Integrity check error
 #[derive(Debug, Clone)]
 pub enum IntegrityError {

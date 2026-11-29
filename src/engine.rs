@@ -17,6 +17,31 @@ pub fn execute(code: &[u8], input: &[u8]) -> VmResult<u64> {
     Ok(state.result)
 }
 
+/// 执行字节码，并在进入执行循环之前先做完整性校验。
+///
+/// 与 `execute` 的唯一区别：先按 `integrity` 表核对字节码，不匹配直接返回
+/// `Err(VmError::IntegrityFailed)`，**不进入执行循环**（fail-closed）。
+///
+/// 错误码之所以不含区域号：`IntegrityError` 的 `Display` 会带 `region N (bytes a..b)`，
+/// 那是给调用方/trace 用的定位信息；产物里的错误码一旦带上它，等于把「改哪里会被发现」
+/// 白送给分析者。需要定位时调 `StaticIntegrity::verify` 拿 `IntegrityError`。
+pub fn execute_verified(
+    code: &[u8],
+    input: &[u8],
+    integrity: &crate::integrity::StaticIntegrity,
+) -> VmResult<u64> {
+    if let Err(err) = integrity.verify(code) {
+        // 区域号只在 debug + 显式开关下打日志，产物错误码恒为 IntegrityFailed。
+        #[cfg(all(debug_assertions, feature = "std"))]
+        if std::env::var_os("AEGIS_INTEGRITY_TRACE").is_some() {
+            eprintln!("INTEGRITY {err}");
+        }
+        let _ = err;
+        return Err(VmError::IntegrityFailed);
+    }
+    execute(code, input)
+}
+
 /// Execute bytecode with native function registry
 pub fn execute_with_natives(code: &[u8], input: &[u8], registry: &NativeRegistry) -> VmResult<u64> {
     let mut state = VmState::new(code, input);

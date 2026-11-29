@@ -27,8 +27,9 @@ CPU 搬到随机化的软件解释器里，用于保护关键逻辑不被逆向�
 *   **白盒密码（WBC）**：AES 密钥派生走 Chow et al. (2002) 表方案，密钥只在编译期存在，运行时由
     生成表 + 64 KiB 熵池重建。它抬高密钥恢复成本，**但不等于密钥在内存中不可观测**。
 *   **多态填充**：函数头尾的跳转安全垃圾/NOP 填充，构建水印隐写其中；粒度是函数，不是指令。
-*   **完整性原语（选装）**：构建期生成区域哈希（`IntegrityTable` / `verify_hash`），解释器**不自动
-    校验**——需要在受保护代码里自己调用。
+*   **完整性校验（fork 新增自动校验）**：每份产物在解密后校验一次全量哈希；Paranoid 档再加一层
+    区域哈希（`StaticIntegrity`）。校验在解密缓存内完成，**每进程一次**，失败返回
+    `VmError::IntegrityFailed`（错误码不含区域号）。
 *   **寄存器操作数保护（fork 新增）**：寄存器操作数按 per-build 表编码，槽位再按函数名置换。
 *   **WASM 支持**：浏览器与 Node.js 环境可用。
 
@@ -178,13 +179,15 @@ CMP/branch 特征；处理函数散落在二进制各处；opcode 映射藏在�
 *   指令预算 `MAX_INSTRUCTIONS`、栈与堆上限（`src/state.rs`）。
 *   原生调用经洗牌 ID 的注册表转接（`src/native.rs`）。
 *   **寄存器操作数编码 + 每函数槽位置换**（fork 新增，`REG_ENCODE` / `REG_DECODE`）。
+*   **完整性校验**（fork 新增自动接入）：全量哈希每档都有；Paranoid 档的区域哈希由
+    `StaticIntegrity` 在解密后校验一次，失败返回 `VmError::IntegrityFailed`。
 
 **已实现但未接线**——需要显式调用，或者干脆别指望：
 
 | 项 | 状态 |
 |---|---|
 | `src/smc.rs` 滚动重加密（`execute_smc`） | 主 `execute()` 循环不使用它 |
-| `src/integrity.rs` 区域哈希表 | 解释器不自动校验 |
+| `src/integrity.rs` 区域哈希表 | **已接入**（fork）：Paranoid 档由 `StaticIntegrity` 在 `call_once` 内校验一次；API 路径用 `execute_verified`。`IntegrityTable` 的动态构造仍只供调用方显式使用 |
 | `special::TIMING_CHECK` 运行时 handler | 宏不发射（`anti_analysis` 因跳转偏移重算而停用） |
 | `whitebox::whitebox_decrypt` | `unimplemented!()`，只有加密方向 |
 | `build_config` 的 `REGISTER_MAP` / 熵池元数据 | 构建期生成，本 crate 不消费 |

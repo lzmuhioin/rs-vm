@@ -10,9 +10,10 @@
 //! - **Hybrid Architecture**: Stack + register based for flexibility
 //! - **98 Opcodes**: Complete instruction set for complex logic (incl. 2 fused superinstructions)
 //! - **Anti-Analysis**: Opaque predicates are emitted in polymorphic padding (standard
-//!   level and up); the integrity and timing primitives of this crate are exported but
-//!   not run automatically — call `integrity::verify_hash` (or the `TIMING_CHECK`
-//!   handler) explicitly from protected code
+//!   level and up). Integrity is verified automatically: every protected function checks
+//!   its full hash (and, at paranoid level, its per-region hashes) once per process,
+//!   inside the decrypted-bytecode cache; failures surface as `VmError::IntegrityFailed`.
+//!   The `TIMING_CHECK` handler is still exported but not run automatically.
 //! - **Cross-Platform**: x86_64, aarch64, wasm32; `no_std` via `alloc`
 //!
 //! ## Example
@@ -92,7 +93,8 @@ pub use engine::{execute, execute_with_state, execute_with_natives, execute_with
 pub use bytecode::{BytecodeHeader, BytecodePackage, ProtectionLevel, BuildInfo};
 pub use crypto::CryptoContext;
 pub use native::{NativeRegistry, NativeRegistryBuilder, NativeFunction, standard_ids};
-pub use integrity::{IntegrityTable, IntegrityError, compute_hash, verify_hash};
+pub use integrity::{IntegrityTable, IntegrityError, StaticIntegrity, RegionInfo, compute_hash, verify_hash};
+pub use engine::execute_verified;
 pub use smc::{SmcConfig, execute_smc, execute_smc_with_natives, encrypt_bytecode, decrypt_bytecode};
 
 /// Build-time generated configuration

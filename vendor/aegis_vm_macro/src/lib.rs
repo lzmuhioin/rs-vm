@@ -291,33 +291,43 @@ pub fn vm_protect(attr: TokenStream, item: TokenStream) -> TokenStream {
             let tag_bytes = package.tag.iter().map(|b| quote! { #b });
             let build_id = package.build_id;
 
-            // For Paranoid level, also compute region hashes for detailed tampering detection
-            let region_check = if protection_level == ProtectionLevel::Paranoid {
+            // Paranoid 档：生成静态区域表，**校验由运行时做**（见决议
+            // docs/adr/draft/2026-11-29-integrity-auto-verification.md）。
+            //
+            // 原来这里生成的是「三个平行 static + 每次调用手写 for 循环 + panic!("E05:{i}")」：
+            // 循环在 call_once 之外，等于每次调用都全量重算；panic 可被 catch_unwind 吞掉；
+            // 错误串还把「第几个 64 字节区域被改」直接告诉分析者。
+            // 现在只生成表，校验在 __aegis_decrypt()（call_once 内）调运行时做一次。
+            let (regions_static, integrity_verify) = if protection_level == ProtectionLevel::Paranoid {
                 let integrity_data = integrity::IntegrityData::compute_default(&bytecode);
                 let num_regions = integrity_data.regions.len();
-                let region_starts: Vec<_> = integrity_data.regions.iter().map(|r| r.start).collect();
-                let region_ends: Vec<_> = integrity_data.regions.iter().map(|r| r.end).collect();
-                let region_hashes: Vec<_> = integrity_data.regions.iter().map(|r| r.hash).collect();
+                let region_entries: Vec<_> = integrity_data
+                    .regions
+                    .iter()
+                    .map(|r| {
+                        let (start, end, hash) = (r.start, r.end, r.hash);
+                        quote! {
+                            aegis_vm::RegionInfo { start: #start, end: #end, hash: #hash }
+                        }
+                    })
+                    .collect();
 
-                quote! {
-                    // Region-based integrity check (Paranoid level)
-                    static REGION_STARTS: [u32; #num_regions] = [#(#region_starts),*];
-                    static REGION_ENDS: [u32; #num_regions] = [#(#region_ends),*];
-                    static REGION_HASHES: [u64; #num_regions] = [#(#region_hashes),*];
-
-                    // Verify each region
-                    for i in 0..#num_regions {
-                        let start = REGION_STARTS[i] as usize;
-                        let end = REGION_ENDS[i] as usize;
-                        let region_data = &bytecode[start..end];
-                        let computed = aegis_vm::compute_hash(region_data);
-                        if computed != REGION_HASHES[i] {
-                            panic!("E05:{:02x}", i);
+                let regions = quote! {
+                    static REGIONS: [aegis_vm::RegionInfo; #num_regions] = [#(#region_entries),*];
+                };
+                // 校验失败一律 IntegrityFailed（码值 7），不带区域号；
+                // 具体是哪个区域只由调用方自己调 StaticIntegrity::verify 才拿得到。
+                let verify = quote! {
+                    {
+                        let integrity = aegis_vm::StaticIntegrity::new(&REGIONS, 64);
+                        if integrity.verify(&decrypted).is_err() {
+                            return Err(aegis_vm::VmError::IntegrityFailed);
                         }
                     }
-                }
+                };
+                (regions, verify)
             } else {
-                quote! {}
+                (quote! {}, quote! {})
             };
 
             // Generate code that works in both std and no_std environments
@@ -330,6 +340,8 @@ pub fn vm_protect(attr: TokenStream, item: TokenStream) -> TokenStream {
                     static TAG: [u8; 16] = [#(#tag_bytes),*];
                     static BUILD_ID: u64 = #build_id;
                     static INTEGRITY_HASH: u64 = #integrity_hash;
+                    // Paranoid 档的区域表（其它档位为空 token）
+                    #regions_static
 
                     // Native call support: type conversion helper
                     #native_conversion_helper
@@ -358,8 +370,12 @@ pub fn vm_protect(attr: TokenStream, item: TokenStream) -> TokenStream {
                         // Verify integrity hash
                         let computed_hash = aegis_vm::compute_hash(&decrypted);
                         if computed_hash != INTEGRITY_HASH {
-                            return Err(aegis_vm::VmError::InvalidBytecode);
+                            return Err(aegis_vm::VmError::IntegrityFailed);
                         }
+
+                        // 区域级校验（Paranoid 档）：这里在 call_once 内，一次进程只跑一次。
+                        // 失败走 IntegrityFailed，不带区域号（详见决议）。
+                        #integrity_verify
 
                         Ok(decrypted)
                     }
@@ -371,8 +387,6 @@ pub fn vm_protect(attr: TokenStream, item: TokenStream) -> TokenStream {
                         let bytecode = DECRYPTED.call_once(|| {
                             __aegis_decrypt().expect("E02")
                         });
-
-                        #region_check
 
                         let input_buffer: aegis_vm::StdVec<u8> = { #input_prep };
 
