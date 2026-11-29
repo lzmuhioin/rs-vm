@@ -618,3 +618,56 @@ pub fn opcode_name(op: u8) -> &'static str {
         _ => "UNKNOWN",
     }
 }
+
+/// 调试用：该指令的操作数形状。
+///
+/// `'r'` = 寄存器操作数（1 字节，需按 `REG_DECODE` 解码后再显示）；
+/// 数字 = 该宽度的字面量字节数。未登记的指令返回 `None`（视为无操作数）。
+///
+/// 用途：`AEGIS_TRACEALL` 打印执行流时把操作数一起解出来，避免「只看到
+/// `PUSH_REG` 却不知道推的是哪个槽」，也避免离线查表（表可能属于别的构建）。
+#[cfg(any(feature = "vm_debug", debug_assertions))]
+pub fn operand_spec(op: u8) -> Option<&'static str> {
+    Some(match op {
+        control::ADD_REG_IMM => "r4",
+        control::ADD_REG_REG => "rrr",
+        control::CALL => "2",
+        control::CMP_REG_REG_JCC => "rr12",
+        control::CMP_REG_REG_JGE => "rr2",
+        exec::HALT_ERR => "1",
+        special::HASH_CHECK => "4",
+        control::INC_REG => "r",
+        control::JGE => "2",
+        control::JGT => "2",
+        control::JLE => "2",
+        control::JLT => "2",
+        control::JMP => "2",
+        control::JNZ => "2",
+        control::JZ => "2",
+        memory::LOAD16 => "2",
+        memory::LOAD32 => "2",
+        memory::LOAD64 => "2",
+        memory::LOAD8 => "2",
+        register::LOAD_MEM => "rr",
+        register::MOV_IMM => "r8",
+        register::MOV_REG => "rr",
+        control::MUL_REG_IMM => "r4",
+        control::MUL_REG_REG => "rrr",
+        native::NATIVE_CALL => "11",
+        native::NATIVE_READ => "2",
+        native::NATIVE_WRITE => "2",
+        special::NOP_N => "1",
+        stack::POP_REG => "r",
+        stack::PUSH_IMM => "8",
+        stack::PUSH_IMM16 => "2",
+        stack::PUSH_IMM32 => "4",
+        stack::PUSH_IMM8 => "1",
+        stack::PUSH_REG => "r",
+        memory::STORE16 => "2",
+        memory::STORE32 => "2",
+        memory::STORE64 => "2",
+        memory::STORE8 => "2",
+        register::STORE_MEM => "rr",
+        _ => return None,
+    })
+}

@@ -56,8 +56,28 @@ pub fn run_with_native_table(state: &mut VmState) -> VmResult<()> {
             // 打印「本构建自己的」base opcode 与助记符：裸 hex 无法与源码对齐，
             // 而用外部存的表去解码会撞上「表属于别的构建」，是本次定位耗时的主因。
             let base = crate::build_config::OPCODE_DECODE[opcode as usize];
+            // 操作数也解出来：'r' 按本构建的 REG_DECODE 解成槽号，数字按宽度取字面量。
+            // 没有这一步，轨迹只能看到「PUSH_REG」却不知道推的是哪个槽。
+            let mut ops = String::new();
+            let mut p = state.ip;
+            if let Some(spec) = crate::opcodes::operand_spec(base) {
+                for ch in spec.chars() {
+                    let width = if ch == 'r' { 1 } else { ch.to_digit(10).unwrap_or(0) as usize };
+                    if p + width > state.code.len() { break; }
+                    let raw = &state.code[p..p + width];
+                    if ch == 'r' {
+                        let slot = crate::build_config::REG_DECODE[raw[0] as usize];
+                        ops.push_str(&format!(" r{slot}({raw:02x?})"));
+                    } else {
+                        let mut v: u64 = 0;
+                        for (i, b) in raw.iter().enumerate() { v |= (*b as u64) << (8 * i); }
+                        ops.push_str(&format!(" #{v}"));
+                    }
+                    p += width;
+                }
+            }
             eprintln!(
-                "TRACE ip={trace_ip:>4} raw={opcode:02X} base={base:02X} {:<22} sp={}",
+                "TRACE ip={trace_ip:>4} raw={opcode:02X} base={base:02X} {:<22} sp={}{ops}",
                 crate::opcodes::opcode_name(base),
                 state.stack.len()
             );
