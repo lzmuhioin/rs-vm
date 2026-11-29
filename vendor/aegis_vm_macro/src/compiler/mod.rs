@@ -192,9 +192,14 @@ pub struct Compiler {
     pub(crate) bytecode: Vec<u8>,
     /// 正在给「栈式二元运算」编译操作数的层数。此层数 >0 时不许走寄存器快路径。
     pub(crate) stack_operand_depth: usize,
-    /// 表达式临时寄存器池：只用 248..=255 这一段。
+    /// 表达式临时寄存器池：只用 248..=253 这一段。
     /// 变量区上限是 248（`define_var_internal` 到 248 就报错），形参提升上限是 240，
     /// 所以 248 以上没有任何变量，快路径拿这里的号不会与变量撞车。
+    ///
+    /// **上界是 253 不是 255**：254/255 留给 `mba.rs` 的草稿寄存器
+    /// （`SCRATCH_A`/`SCRATCH_B`）。MBA 变体在字节码里直接写死这两个号，
+    /// 若让池也用到它们，某个 `emit_add`/`emit_sub`/`emit_xor` 发射点上
+    /// 池里活着的临时值就会被静默覆盖——算出错值、不崩溃。
     pub(crate) scratch: std::rc::Rc<std::cell::RefCell<regs::RegPool>>,
     /// 栈式回退期间关掉寄存器快路径，避免 compile_expr → compile_expr_to_reg 互相递归。
     pub(crate) reg_fastpath_disabled: bool,
@@ -275,7 +280,7 @@ impl Compiler {
         Self {
             bytecode: Vec::new(),
             stack_operand_depth: 0,
-            scratch: std::rc::Rc::new(std::cell::RefCell::new(regs::RegPool::new(248, 8))),
+            scratch: std::rc::Rc::new(std::cell::RefCell::new(regs::RegPool::new(248, 6))),
             reg_fastpath_disabled: false,
             arg_offsets: BTreeMap::new(),
             arg_regs: BTreeMap::new(),

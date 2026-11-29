@@ -75,6 +75,14 @@ pub struct MbaTransformer {
     seed: u64,
 }
 
+/// MBA 变体用的两个草稿寄存器。
+///
+/// **必须避开变量区（`define_var_internal` 用到 248 就报错，故 0..=247）与表达式
+/// 临时池（`compiler/mod.rs` 的 `scratch`，248..=253）**。这两个号是直接写进字节码的
+/// （`POP_REG`/`PUSH_REG` 的操作数），编译器看不见，撞上就是静默错值、不崩溃。
+const SCRATCH_A: u8 = 254;
+const SCRATCH_B: u8 = 255;
+
 impl MbaTransformer {
     /// Create new transformer with given seed
     pub fn new(seed: u64) -> Self {
@@ -88,32 +96,36 @@ impl MbaTransformer {
     }
 
     /// Select ADD variant based on entropy
-    /// ~75% Direct, ~25% obfuscated to avoid bytecode bloat
+    ///
+    /// 三个混淆变体全部参与（此前 `DoubleOrMinusXor` 从未被选中，等于死代码），
+    /// `Direct` 降到 12.5%：直发原指令对反汇编者是最友好的形态，Paranoid 档
+    /// 不该有 3/4 的算术是明文。
     fn select_add_variant(&mut self) -> AddVariant {
         match self.next_random() % 8 {
-            0 => AddVariant::XorAndDouble,
-            1 => AddVariant::OrAnd,
-            _ => AddVariant::Direct, // 75% direct
+            7 => AddVariant::Direct, // 12.5%，防止字节码无界膨胀
+            0 | 3 => AddVariant::XorAndDouble,
+            1 | 4 | 5 => AddVariant::OrAnd,
+            _ => AddVariant::DoubleOrMinusXor,
         }
     }
 
     /// Select SUB variant based on entropy
-    /// ~75% Direct, ~25% obfuscated to avoid bytecode bloat
     fn select_sub_variant(&mut self) -> SubVariant {
         match self.next_random() % 8 {
-            0 => SubVariant::TwosComplement, // Simplest obfuscation
-            1 => SubVariant::XorMinusNotAndDouble,
-            _ => SubVariant::Direct, // 75% direct
+            7 => SubVariant::Direct, // 12.5%
+            0 | 3 => SubVariant::TwosComplement,
+            1 | 4 | 5 => SubVariant::XorMinusNotAndDouble,
+            _ => SubVariant::MaskedDifference,
         }
     }
 
     /// Select XOR variant based on entropy
-    /// ~75% Direct, ~25% obfuscated to avoid bytecode bloat
     fn select_xor_variant(&mut self) -> XorVariant {
         match self.next_random() % 8 {
-            0 => XorVariant::OrMinusAnd, // Simplest obfuscation
-            1 => XorVariant::OrAndNotAnd,
-            _ => XorVariant::Direct, // 75% direct
+            7 => XorVariant::Direct, // 12.5%
+            0 | 3 => XorVariant::OrMinusAnd,
+            1 | 4 | 5 => XorVariant::OrAndNotAnd,
+            _ => XorVariant::MaskedOr,
         }
     }
 
@@ -137,12 +149,12 @@ impl MbaTransformer {
 
                 output.push(opcode_encoder(stack::DUP));      // [y, x, x]
                 output.push(opcode_encoder(stack::POP_REG));
-                output.push(249); // R249 = x (temp register)
+                output.push(SCRATCH_B); // R249 = x (temp register)
 
                 output.push(opcode_encoder(stack::SWAP));     // [x, y]
                 output.push(opcode_encoder(stack::DUP));      // [x, y, y]
                 output.push(opcode_encoder(stack::POP_REG));
-                output.push(248); // R248 = y (temp register)
+                output.push(SCRATCH_A); // R248 = y (temp register)
 
                 // Now stack is [x, y], R249=x, R248=y
                 // Compute x & y
@@ -155,9 +167,9 @@ impl MbaTransformer {
 
                 // Now compute x ^ y
                 output.push(opcode_encoder(stack::PUSH_REG));
-                output.push(249); // push x
+                output.push(SCRATCH_B); // push x
                 output.push(opcode_encoder(stack::PUSH_REG));
-                output.push(248); // push y
+                output.push(SCRATCH_A); // push y
                 output.push(opcode_encoder(arithmetic::XOR)); // [2*(x&y), x^y]
 
                 // Add them
@@ -171,12 +183,12 @@ impl MbaTransformer {
                 // Save x and y to temp registers
                 output.push(opcode_encoder(stack::DUP));      // [y, x, x]
                 output.push(opcode_encoder(stack::POP_REG));
-                output.push(249); // R249 = x
+                output.push(SCRATCH_B); // R249 = x
 
                 output.push(opcode_encoder(stack::SWAP));     // [x, y]
                 output.push(opcode_encoder(stack::DUP));      // [x, y, y]
                 output.push(opcode_encoder(stack::POP_REG));
-                output.push(248); // R248 = y
+                output.push(SCRATCH_A); // R248 = y
 
                 // Stack: [x, y], R249=x, R248=y
                 // Compute x | y
@@ -184,9 +196,9 @@ impl MbaTransformer {
 
                 // Compute x & y
                 output.push(opcode_encoder(stack::PUSH_REG));
-                output.push(249);
+                output.push(SCRATCH_B);
                 output.push(opcode_encoder(stack::PUSH_REG));
-                output.push(248);
+                output.push(SCRATCH_A);
                 output.push(opcode_encoder(arithmetic::AND)); // [x|y, x&y]
 
                 // Add them
@@ -200,12 +212,12 @@ impl MbaTransformer {
                 // Save x and y
                 output.push(opcode_encoder(stack::DUP));
                 output.push(opcode_encoder(stack::POP_REG));
-                output.push(249); // R249 = x
+                output.push(SCRATCH_B); // R249 = x
 
                 output.push(opcode_encoder(stack::SWAP));
                 output.push(opcode_encoder(stack::DUP));
                 output.push(opcode_encoder(stack::POP_REG));
-                output.push(248); // R248 = y
+                output.push(SCRATCH_A); // R248 = y
 
                 // Compute x | y
                 output.push(opcode_encoder(arithmetic::OR));  // [x | y]
@@ -217,9 +229,9 @@ impl MbaTransformer {
 
                 // Compute x ^ y
                 output.push(opcode_encoder(stack::PUSH_REG));
-                output.push(249);
+                output.push(SCRATCH_B);
                 output.push(opcode_encoder(stack::PUSH_REG));
-                output.push(248);
+                output.push(SCRATCH_A);
                 output.push(opcode_encoder(arithmetic::XOR)); // [2*(x|y), x^y]
 
                 // Subtract
@@ -261,12 +273,12 @@ impl MbaTransformer {
                 // Save a and b
                 output.push(opcode_encoder(stack::DUP));
                 output.push(opcode_encoder(stack::POP_REG));
-                output.push(249); // R249 = b
+                output.push(SCRATCH_B); // R249 = b
 
                 output.push(opcode_encoder(stack::SWAP));
                 output.push(opcode_encoder(stack::DUP));
                 output.push(opcode_encoder(stack::POP_REG));
-                output.push(248); // R248 = a
+                output.push(SCRATCH_A); // R248 = a
 
                 // Stack: [b, a], R249=b, R248=a
                 output.push(opcode_encoder(stack::SWAP)); // [a, b]
@@ -276,10 +288,10 @@ impl MbaTransformer {
 
                 // Compute ~a & b
                 output.push(opcode_encoder(stack::PUSH_REG));
-                output.push(248); // push a
+                output.push(SCRATCH_A); // push a
                 output.push(opcode_encoder(arithmetic::NOT)); // [a^b, ~a]
                 output.push(opcode_encoder(stack::PUSH_REG));
-                output.push(249); // push b
+                output.push(SCRATCH_B); // push b
                 output.push(opcode_encoder(arithmetic::AND)); // [a^b, ~a & b]
 
                 // Multiply by 2
@@ -298,30 +310,30 @@ impl MbaTransformer {
                 // Save operands
                 output.push(opcode_encoder(stack::DUP));
                 output.push(opcode_encoder(stack::POP_REG));
-                output.push(249); // R249 = b (top of stack)
+                output.push(SCRATCH_B); // R249 = b (top of stack)
 
                 output.push(opcode_encoder(stack::SWAP));
                 output.push(opcode_encoder(stack::DUP));
                 output.push(opcode_encoder(stack::POP_REG));
-                output.push(248); // R248 = a
+                output.push(SCRATCH_A); // R248 = a
 
                 output.push(opcode_encoder(stack::DROP)); // drop extra
                 output.push(opcode_encoder(stack::DROP)); // drop extra
 
                 // Compute a & ~b
                 output.push(opcode_encoder(stack::PUSH_REG));
-                output.push(248); // push a
+                output.push(SCRATCH_A); // push a
                 output.push(opcode_encoder(stack::PUSH_REG));
-                output.push(249); // push b
+                output.push(SCRATCH_B); // push b
                 output.push(opcode_encoder(arithmetic::NOT)); // [a, ~b]
                 output.push(opcode_encoder(arithmetic::AND)); // [a & ~b]
 
                 // Compute ~a & b
                 output.push(opcode_encoder(stack::PUSH_REG));
-                output.push(248); // push a
+                output.push(SCRATCH_A); // push a
                 output.push(opcode_encoder(arithmetic::NOT)); // [a&~b, ~a]
                 output.push(opcode_encoder(stack::PUSH_REG));
-                output.push(249); // push b
+                output.push(SCRATCH_B); // push b
                 output.push(opcode_encoder(arithmetic::AND)); // [a&~b, ~a & b]
 
                 // Subtract
@@ -345,21 +357,21 @@ impl MbaTransformer {
                 // Save operands
                 output.push(opcode_encoder(stack::DUP));
                 output.push(opcode_encoder(stack::POP_REG));
-                output.push(249); // R249 = y (top)
+                output.push(SCRATCH_B); // R249 = y (top)
 
                 output.push(opcode_encoder(stack::SWAP));
                 output.push(opcode_encoder(stack::DUP));
                 output.push(opcode_encoder(stack::POP_REG));
-                output.push(248); // R248 = x
+                output.push(SCRATCH_A); // R248 = x
 
                 // Compute x | y
                 output.push(opcode_encoder(arithmetic::OR)); // [x | y]
 
                 // Compute x & y
                 output.push(opcode_encoder(stack::PUSH_REG));
-                output.push(248);
+                output.push(SCRATCH_A);
                 output.push(opcode_encoder(stack::PUSH_REG));
-                output.push(249);
+                output.push(SCRATCH_B);
                 output.push(opcode_encoder(arithmetic::AND)); // [x|y, x&y]
 
                 // NOT and AND
@@ -373,30 +385,30 @@ impl MbaTransformer {
                 // Save operands
                 output.push(opcode_encoder(stack::DUP));
                 output.push(opcode_encoder(stack::POP_REG));
-                output.push(249); // R249 = y
+                output.push(SCRATCH_B); // R249 = y
 
                 output.push(opcode_encoder(stack::SWAP));
                 output.push(opcode_encoder(stack::DUP));
                 output.push(opcode_encoder(stack::POP_REG));
-                output.push(248); // R248 = x
+                output.push(SCRATCH_A); // R248 = x
 
                 output.push(opcode_encoder(stack::DROP));
                 output.push(opcode_encoder(stack::DROP));
 
                 // Compute x & ~y
                 output.push(opcode_encoder(stack::PUSH_REG));
-                output.push(248); // x
+                output.push(SCRATCH_A); // x
                 output.push(opcode_encoder(stack::PUSH_REG));
-                output.push(249); // y
+                output.push(SCRATCH_B); // y
                 output.push(opcode_encoder(arithmetic::NOT)); // ~y
                 output.push(opcode_encoder(arithmetic::AND)); // x & ~y
 
                 // Compute ~x & y
                 output.push(opcode_encoder(stack::PUSH_REG));
-                output.push(248); // x
+                output.push(SCRATCH_A); // x
                 output.push(opcode_encoder(arithmetic::NOT)); // ~x
                 output.push(opcode_encoder(stack::PUSH_REG));
-                output.push(249); // y
+                output.push(SCRATCH_B); // y
                 output.push(opcode_encoder(arithmetic::AND)); // ~x & y
 
                 // OR them
@@ -409,21 +421,21 @@ impl MbaTransformer {
                 // Save operands
                 output.push(opcode_encoder(stack::DUP));
                 output.push(opcode_encoder(stack::POP_REG));
-                output.push(249);
+                output.push(SCRATCH_B);
 
                 output.push(opcode_encoder(stack::SWAP));
                 output.push(opcode_encoder(stack::DUP));
                 output.push(opcode_encoder(stack::POP_REG));
-                output.push(248);
+                output.push(SCRATCH_A);
 
                 // Compute x | y
                 output.push(opcode_encoder(arithmetic::OR));
 
                 // Compute x & y
                 output.push(opcode_encoder(stack::PUSH_REG));
-                output.push(248);
+                output.push(SCRATCH_A);
                 output.push(opcode_encoder(stack::PUSH_REG));
-                output.push(249);
+                output.push(SCRATCH_B);
                 output.push(opcode_encoder(arithmetic::AND));
 
                 // Subtract
@@ -469,5 +481,49 @@ mod tests {
 
         // Should see multiple variants
         assert!(variants_seen.len() > 1);
+    }
+
+    /// 三个混淆变体必须都真的会被选中，且 `Direct` 必须是少数。
+    ///
+    /// 这条是「门槛失效」的报警器：`DoubleOrMinusXor` / `MaskedDifference` /
+    /// `MaskedOr` 曾经因为选择器只写了前两个分支而**从未被发射过**（死代码，
+    /// 也从没被任何用例执行过）。写成统计断言后，谁再把 Direct 调回 75%
+    /// 或者漏掉一个分支，这里立刻红。
+    #[test]
+    fn all_obfuscated_variants_reachable_direct_is_rare() {
+        const N: usize = 8000;
+        let mut add = std::collections::HashMap::new();
+        let mut sub = std::collections::HashMap::new();
+        let mut xor = std::collections::HashMap::new();
+        let mut m = MbaTransformer::new(0xC0FFEE);
+
+        for _ in 0..N {
+            let k = format!("{:?}", m.select_add_variant());
+            *add.entry(k).or_insert(0usize) += 1;
+            let k = format!("{:?}", m.select_sub_variant());
+            *sub.entry(k).or_insert(0usize) += 1;
+            let k = format!("{:?}", m.select_xor_variant());
+            *xor.entry(k).or_insert(0usize) += 1;
+        }
+
+        for (name, m) in [("ADD", &add), ("SUB", &sub), ("XOR", &xor)] {
+            let total: usize = m.values().sum();
+            let direct = *m.get("Direct").unwrap_or(&0);
+            let direct_pct = 100.0 * direct as f64 / total as f64;
+            assert!(
+                direct_pct < 20.0,
+                "{name} 的 Direct 占比 {direct_pct:.1}% 过高（期望 ~12.5%），明文算术暴露太多"
+            );
+            // 除 Direct 外必须有 3 个不同变体各出现
+            let obf: Vec<_> = m.iter().filter(|(k, _)| k.as_str() != "Direct").collect();
+            assert_eq!(obf.len(), 3, "{name} 的混淆变体只有 {} 个被选中过: {:?}", obf.len(), obf);
+            for (k, c) in obf {
+                assert!(
+                    *c * 100 / total >= 5,
+                    "{name}::{k} 只占 {}%，选择器分配不均",
+                    *c * 100 / total
+                );
+            }
+        }
     }
 }
