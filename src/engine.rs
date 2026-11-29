@@ -60,6 +60,8 @@ pub fn execute_with_native_table(code: &[u8], input: &[u8], native_table: &[fn(&
 
 /// Main execution loop with native function table support
 pub fn run_with_native_table(state: &mut VmState) -> VmResult<()> {
+    #[cfg(feature = "antidebug")]
+    crate::antidebug::guard()?;
     let empty_registry = crate::native::empty_registry();
     #[cfg(all(debug_assertions, feature = "std"))]
     crate::diag::on_enter(state.code);
@@ -106,6 +108,8 @@ pub fn run(state: &mut VmState) -> VmResult<()> {
 /// Main execution loop with native function support
 /// Uses indirect threading (function pointer table) for opcode dispatch
 pub fn run_with_natives(state: &mut VmState, registry: &NativeRegistry) -> VmResult<()> {
+    #[cfg(feature = "antidebug")]
+    crate::antidebug::guard()?;
     // 运行期字节码反汇编：`AEGIS_BC=1` 时把**最终字节码**按指令切开打印。
     //
     // 为什么要它：宏侧的 `AEGIS_DUMP` 是**编译期**读环境变量，cargo 不会因为环境变量

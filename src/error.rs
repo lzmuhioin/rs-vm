@@ -7,7 +7,7 @@ use core::fmt;
 
 /// VM execution errors
 ///
-/// Note: Debug impl only shows error code (E00-E20) to prevent string leakage.
+/// Note: Debug impl only shows error code (E00-E21) to prevent string leakage.
 /// Use `as_str()` for human-readable messages (decrypted at runtime).
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
@@ -54,6 +54,8 @@ pub enum VmError {
     HeapOutOfBounds = 19,
     /// Double-free detected (freeing already freed block)
     DoubleFree = 20,
+    /// Debugger detected (dynamic anti-debug check refused to execute)
+    DebuggerDetected = 21,
 }
 
 // Manual Debug impl - only shows error code, no string leakage
@@ -97,6 +99,7 @@ impl VmError {
             VmError::HeapOutOfMemory => aegis_str_internal!("VM_ERR_HEAP_OOM"),
             VmError::HeapOutOfBounds => aegis_str_internal!("VM_ERR_HEAP_OOB"),
             VmError::DoubleFree => aegis_str_internal!("VM_ERR_DOUBLE_FREE"),
+            VmError::DebuggerDetected => aegis_str_internal!("VM_ERR_DEBUGGER_DETECTED"),
         }
     }
 

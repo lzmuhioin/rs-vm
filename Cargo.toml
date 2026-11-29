@@ -26,10 +26,13 @@ hmac = "0.13"
 sha2 = "0.11"
 
 [features]
-default = ["std", "handler_mutation", "whitebox"]
+default = ["std", "handler_mutation", "whitebox", "antidebug"]
 std = []
 vm_debug = []
 handler_mutation = []
+# 动态反调试（Linux）：`execute*` 进循环前判定是否被调试器跟踪，命中返回
+# `VmError::DebuggerDetected`。见 docs/adr/draft/2026-11-29-anti-debug-hardening.md
+antidebug = ["std"]
 # White-box cryptography - REQUIRED for encrypted bytecode
 # The proc-macro uses WBC for key derivation, runtime must match.
 # This is now default because encrypted execution won't work without it.

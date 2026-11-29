@@ -53,6 +53,8 @@ pub use aegis_vm_macro::obfuscate_strings;
 pub use aegis_vm_macro::aegis_str;
 
 pub mod error;
+#[cfg(feature = "antidebug")]
+pub mod antidebug;
 #[cfg(feature = "prof")]
 pub mod prof;
 pub mod opcodes;
