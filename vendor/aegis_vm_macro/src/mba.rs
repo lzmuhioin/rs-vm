@@ -149,12 +149,12 @@ impl MbaTransformer {
 
                 output.push(opcode_encoder(stack::DUP));      // [y, x, x]
                 output.push(opcode_encoder(stack::POP_REG));
-                output.push(SCRATCH_B); // R249 = x (temp register)
+                output.push(crate::crypto::encode_reg(SCRATCH_B)); // R249 = x (temp register)
 
                 output.push(opcode_encoder(stack::SWAP));     // [x, y]
                 output.push(opcode_encoder(stack::DUP));      // [x, y, y]
                 output.push(opcode_encoder(stack::POP_REG));
-                output.push(SCRATCH_A); // R248 = y (temp register)
+                output.push(crate::crypto::encode_reg(SCRATCH_A)); // R248 = y (temp register)
 
                 // Now stack is [x, y], R249=x, R248=y
                 // Compute x & y
@@ -167,9 +167,9 @@ impl MbaTransformer {
 
                 // Now compute x ^ y
                 output.push(opcode_encoder(stack::PUSH_REG));
-                output.push(SCRATCH_B); // push x
+                output.push(crate::crypto::encode_reg(SCRATCH_B)); // push x
                 output.push(opcode_encoder(stack::PUSH_REG));
-                output.push(SCRATCH_A); // push y
+                output.push(crate::crypto::encode_reg(SCRATCH_A)); // push y
                 output.push(opcode_encoder(arithmetic::XOR)); // [2*(x&y), x^y]
 
                 // Add them
@@ -183,12 +183,12 @@ impl MbaTransformer {
                 // Save x and y to temp registers
                 output.push(opcode_encoder(stack::DUP));      // [y, x, x]
                 output.push(opcode_encoder(stack::POP_REG));
-                output.push(SCRATCH_B); // R249 = x
+                output.push(crate::crypto::encode_reg(SCRATCH_B)); // R249 = x
 
                 output.push(opcode_encoder(stack::SWAP));     // [x, y]
                 output.push(opcode_encoder(stack::DUP));      // [x, y, y]
                 output.push(opcode_encoder(stack::POP_REG));
-                output.push(SCRATCH_A); // R248 = y
+                output.push(crate::crypto::encode_reg(SCRATCH_A)); // R248 = y
 
                 // Stack: [x, y], R249=x, R248=y
                 // Compute x | y
@@ -196,9 +196,9 @@ impl MbaTransformer {
 
                 // Compute x & y
                 output.push(opcode_encoder(stack::PUSH_REG));
-                output.push(SCRATCH_B);
+                output.push(crate::crypto::encode_reg(SCRATCH_B));
                 output.push(opcode_encoder(stack::PUSH_REG));
-                output.push(SCRATCH_A);
+                output.push(crate::crypto::encode_reg(SCRATCH_A));
                 output.push(opcode_encoder(arithmetic::AND)); // [x|y, x&y]
 
                 // Add them
@@ -212,12 +212,12 @@ impl MbaTransformer {
                 // Save x and y
                 output.push(opcode_encoder(stack::DUP));
                 output.push(opcode_encoder(stack::POP_REG));
-                output.push(SCRATCH_B); // R249 = x
+                output.push(crate::crypto::encode_reg(SCRATCH_B)); // R249 = x
 
                 output.push(opcode_encoder(stack::SWAP));
                 output.push(opcode_encoder(stack::DUP));
                 output.push(opcode_encoder(stack::POP_REG));
-                output.push(SCRATCH_A); // R248 = y
+                output.push(crate::crypto::encode_reg(SCRATCH_A)); // R248 = y
 
                 // Compute x | y
                 output.push(opcode_encoder(arithmetic::OR));  // [x | y]
@@ -229,9 +229,9 @@ impl MbaTransformer {
 
                 // Compute x ^ y
                 output.push(opcode_encoder(stack::PUSH_REG));
-                output.push(SCRATCH_B);
+                output.push(crate::crypto::encode_reg(SCRATCH_B));
                 output.push(opcode_encoder(stack::PUSH_REG));
-                output.push(SCRATCH_A);
+                output.push(crate::crypto::encode_reg(SCRATCH_A));
                 output.push(opcode_encoder(arithmetic::XOR)); // [2*(x|y), x^y]
 
                 // Subtract
@@ -273,12 +273,12 @@ impl MbaTransformer {
                 // Save a and b
                 output.push(opcode_encoder(stack::DUP));
                 output.push(opcode_encoder(stack::POP_REG));
-                output.push(SCRATCH_B); // R249 = b
+                output.push(crate::crypto::encode_reg(SCRATCH_B)); // R249 = b
 
                 output.push(opcode_encoder(stack::SWAP));
                 output.push(opcode_encoder(stack::DUP));
                 output.push(opcode_encoder(stack::POP_REG));
-                output.push(SCRATCH_A); // R248 = a
+                output.push(crate::crypto::encode_reg(SCRATCH_A)); // R248 = a
 
                 // Stack: [b, a], R249=b, R248=a
                 output.push(opcode_encoder(stack::SWAP)); // [a, b]
@@ -288,10 +288,10 @@ impl MbaTransformer {
 
                 // Compute ~a & b
                 output.push(opcode_encoder(stack::PUSH_REG));
-                output.push(SCRATCH_A); // push a
+                output.push(crate::crypto::encode_reg(SCRATCH_A)); // push a
                 output.push(opcode_encoder(arithmetic::NOT)); // [a^b, ~a]
                 output.push(opcode_encoder(stack::PUSH_REG));
-                output.push(SCRATCH_B); // push b
+                output.push(crate::crypto::encode_reg(SCRATCH_B)); // push b
                 output.push(opcode_encoder(arithmetic::AND)); // [a^b, ~a & b]
 
                 // Multiply by 2
@@ -310,30 +310,30 @@ impl MbaTransformer {
                 // Save operands
                 output.push(opcode_encoder(stack::DUP));
                 output.push(opcode_encoder(stack::POP_REG));
-                output.push(SCRATCH_B); // R249 = b (top of stack)
+                output.push(crate::crypto::encode_reg(SCRATCH_B)); // R249 = b (top of stack)
 
                 output.push(opcode_encoder(stack::SWAP));
                 output.push(opcode_encoder(stack::DUP));
                 output.push(opcode_encoder(stack::POP_REG));
-                output.push(SCRATCH_A); // R248 = a
+                output.push(crate::crypto::encode_reg(SCRATCH_A)); // R248 = a
 
                 output.push(opcode_encoder(stack::DROP)); // drop extra
                 output.push(opcode_encoder(stack::DROP)); // drop extra
 
                 // Compute a & ~b
                 output.push(opcode_encoder(stack::PUSH_REG));
-                output.push(SCRATCH_A); // push a
+                output.push(crate::crypto::encode_reg(SCRATCH_A)); // push a
                 output.push(opcode_encoder(stack::PUSH_REG));
-                output.push(SCRATCH_B); // push b
+                output.push(crate::crypto::encode_reg(SCRATCH_B)); // push b
                 output.push(opcode_encoder(arithmetic::NOT)); // [a, ~b]
                 output.push(opcode_encoder(arithmetic::AND)); // [a & ~b]
 
                 // Compute ~a & b
                 output.push(opcode_encoder(stack::PUSH_REG));
-                output.push(SCRATCH_A); // push a
+                output.push(crate::crypto::encode_reg(SCRATCH_A)); // push a
                 output.push(opcode_encoder(arithmetic::NOT)); // [a&~b, ~a]
                 output.push(opcode_encoder(stack::PUSH_REG));
-                output.push(SCRATCH_B); // push b
+                output.push(crate::crypto::encode_reg(SCRATCH_B)); // push b
                 output.push(opcode_encoder(arithmetic::AND)); // [a&~b, ~a & b]
 
                 // Subtract
@@ -357,21 +357,21 @@ impl MbaTransformer {
                 // Save operands
                 output.push(opcode_encoder(stack::DUP));
                 output.push(opcode_encoder(stack::POP_REG));
-                output.push(SCRATCH_B); // R249 = y (top)
+                output.push(crate::crypto::encode_reg(SCRATCH_B)); // R249 = y (top)
 
                 output.push(opcode_encoder(stack::SWAP));
                 output.push(opcode_encoder(stack::DUP));
                 output.push(opcode_encoder(stack::POP_REG));
-                output.push(SCRATCH_A); // R248 = x
+                output.push(crate::crypto::encode_reg(SCRATCH_A)); // R248 = x
 
                 // Compute x | y
                 output.push(opcode_encoder(arithmetic::OR)); // [x | y]
 
                 // Compute x & y
                 output.push(opcode_encoder(stack::PUSH_REG));
-                output.push(SCRATCH_A);
+                output.push(crate::crypto::encode_reg(SCRATCH_A));
                 output.push(opcode_encoder(stack::PUSH_REG));
-                output.push(SCRATCH_B);
+                output.push(crate::crypto::encode_reg(SCRATCH_B));
                 output.push(opcode_encoder(arithmetic::AND)); // [x|y, x&y]
 
                 // NOT and AND
@@ -385,30 +385,30 @@ impl MbaTransformer {
                 // Save operands
                 output.push(opcode_encoder(stack::DUP));
                 output.push(opcode_encoder(stack::POP_REG));
-                output.push(SCRATCH_B); // R249 = y
+                output.push(crate::crypto::encode_reg(SCRATCH_B)); // R249 = y
 
                 output.push(opcode_encoder(stack::SWAP));
                 output.push(opcode_encoder(stack::DUP));
                 output.push(opcode_encoder(stack::POP_REG));
-                output.push(SCRATCH_A); // R248 = x
+                output.push(crate::crypto::encode_reg(SCRATCH_A)); // R248 = x
 
                 output.push(opcode_encoder(stack::DROP));
                 output.push(opcode_encoder(stack::DROP));
 
                 // Compute x & ~y
                 output.push(opcode_encoder(stack::PUSH_REG));
-                output.push(SCRATCH_A); // x
+                output.push(crate::crypto::encode_reg(SCRATCH_A)); // x
                 output.push(opcode_encoder(stack::PUSH_REG));
-                output.push(SCRATCH_B); // y
+                output.push(crate::crypto::encode_reg(SCRATCH_B)); // y
                 output.push(opcode_encoder(arithmetic::NOT)); // ~y
                 output.push(opcode_encoder(arithmetic::AND)); // x & ~y
 
                 // Compute ~x & y
                 output.push(opcode_encoder(stack::PUSH_REG));
-                output.push(SCRATCH_A); // x
+                output.push(crate::crypto::encode_reg(SCRATCH_A)); // x
                 output.push(opcode_encoder(arithmetic::NOT)); // ~x
                 output.push(opcode_encoder(stack::PUSH_REG));
-                output.push(SCRATCH_B); // y
+                output.push(crate::crypto::encode_reg(SCRATCH_B)); // y
                 output.push(opcode_encoder(arithmetic::AND)); // ~x & y
 
                 // OR them
@@ -421,21 +421,21 @@ impl MbaTransformer {
                 // Save operands
                 output.push(opcode_encoder(stack::DUP));
                 output.push(opcode_encoder(stack::POP_REG));
-                output.push(SCRATCH_B);
+                output.push(crate::crypto::encode_reg(SCRATCH_B));
 
                 output.push(opcode_encoder(stack::SWAP));
                 output.push(opcode_encoder(stack::DUP));
                 output.push(opcode_encoder(stack::POP_REG));
-                output.push(SCRATCH_A);
+                output.push(crate::crypto::encode_reg(SCRATCH_A));
 
                 // Compute x | y
                 output.push(opcode_encoder(arithmetic::OR));
 
                 // Compute x & y
                 output.push(opcode_encoder(stack::PUSH_REG));
-                output.push(SCRATCH_A);
+                output.push(crate::crypto::encode_reg(SCRATCH_A));
                 output.push(opcode_encoder(stack::PUSH_REG));
-                output.push(SCRATCH_B);
+                output.push(crate::crypto::encode_reg(SCRATCH_B));
                 output.push(opcode_encoder(arithmetic::AND));
 
                 // Subtract
@@ -525,5 +525,47 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// MBA 直接写进字节码的寄存器操作数**必须**经 `crypto::encode_reg`。
+    ///
+    /// 运行时的 `read_reg` 一律按寄存器置换表解码。MBA 原来写的是原始 254/255，
+    /// 解码后变成 165/150 这类槽——实测 0xFF 被解成 150，正好是 `_i`，于是
+    /// 「外层循环只跑一轮」。而且只在部分 seed 下复现：identity 置换时恰好不撞。
+    ///
+    /// 这里用逆表核对操作数的**解码语义**，所以与具体 seed / 置换内容无关。
+    #[test]
+    fn mba_register_operands_are_encoded() {
+        let mut inv = [0u8; 256];
+        for slot in 0..=255u8 {
+            inv[crate::crypto::encode_reg(slot) as usize] = slot;
+        }
+
+        let mut mba = MbaTransformer::new(12345);
+        let mut out = Vec::new();
+        let identity = |op: u8| op; // 本测试只关心操作数，不关心 opcode 编码
+        mba.emit_add(&mut out, identity);
+        mba.emit_sub(&mut out, identity);
+        mba.emit_xor(&mut out, identity);
+
+        let mut i = 0;
+        let mut seen = 0;
+        while i < out.len() {
+            let op = out[i];
+            if op == stack::POP_REG || op == stack::PUSH_REG {
+                let raw = *out.get(i + 1).expect("寄存器指令缺操作数");
+                let slot = inv[raw as usize];
+                assert!(
+                    slot == SCRATCH_A || slot == SCRATCH_B,
+                    "MBA 写入了未编码的寄存器操作数 {raw:#04x}（解码为槽 {slot}），\
+                     会与活变量撞号：必须 push(crypto::encode_reg(..))"
+                );
+                seen += 1;
+                i += 2;
+                continue;
+            }
+            i += 1;
+        }
+        assert!(seen > 0, "没有生成任何寄存器形态，测试失效");
     }
 }
