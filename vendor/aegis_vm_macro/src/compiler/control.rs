@@ -172,8 +172,7 @@ impl Compiler {
         self.emit_pop_reg(loop_var_reg);
 
         // Compile end value and store in temp register
-        let end_reg = self.next_local_reg;
-        self.next_local_reg += 1;
+        let end_reg = self.claim_slot();
         self.compile_expr(&end)?;
         self.emit_pop_reg(end_reg);
 
@@ -464,8 +463,7 @@ impl Compiler {
 
         // Evaluate the scrutinee (value being matched) and store in temp register
         self.compile_expr(&match_expr.expr)?;
-        let scrutinee_reg = self.next_local_reg;
-        self.next_local_reg += 1;
+        let scrutinee_reg = self.claim_slot();
         self.emit_pop_reg(scrutinee_reg);
 
         // Process each arm
@@ -639,8 +637,7 @@ impl Compiler {
                     self.emit_heap_load64();
 
                     // Store in temp register for pattern check
-                    let elem_reg = self.next_local_reg;
-                    self.next_local_reg += 1;
+                    let elem_reg = self.claim_slot();
                     self.emit_pop_reg(elem_reg);
 
                     // Check element pattern
@@ -682,8 +679,7 @@ impl Compiler {
                     self.emit_heap_load64();
 
                     // Store in temp register
-                    let field_reg = self.next_local_reg;
-                    self.next_local_reg += 1;
+                    let field_reg = self.claim_slot();
                     self.emit_pop_reg(field_reg);
 
                     // Check field pattern
@@ -729,8 +725,7 @@ impl Compiler {
                     self.emit_heap_load64();
 
                     // Store in temp register for pattern check
-                    let elem_reg = self.next_local_reg;
-                    self.next_local_reg += 1;
+                    let elem_reg = self.claim_slot();
                     self.emit_pop_reg(elem_reg);
 
                     // Check element pattern
@@ -752,8 +747,7 @@ impl Compiler {
                     self.emit_heap_load64();
 
                     // Store in temp register
-                    let elem_reg = self.next_local_reg;
-                    self.next_local_reg += 1;
+                    let elem_reg = self.claim_slot();
                     self.emit_pop_reg(elem_reg);
 
                     // Check element pattern
@@ -886,8 +880,7 @@ impl Compiler {
                     }
                     self.emit_heap_load64();
 
-                    let elem_reg = self.next_local_reg;
-                    self.next_local_reg += 1;
+                    let elem_reg = self.claim_slot();
                     self.emit_pop_reg(elem_reg);
 
                     // Bind element pattern vars
@@ -922,8 +915,7 @@ impl Compiler {
                     }
                     self.emit_heap_load64();
 
-                    let field_reg = self.next_local_reg;
-                    self.next_local_reg += 1;
+                    let field_reg = self.claim_slot();
                     self.emit_pop_reg(field_reg);
 
                     // Bind field pattern vars
@@ -962,8 +954,7 @@ impl Compiler {
                     }
                     self.emit_heap_load64();
 
-                    let elem_reg = self.next_local_reg;
-                    self.next_local_reg += 1;
+                    let elem_reg = self.claim_slot();
                     self.emit_pop_reg(elem_reg);
 
                     // Bind element pattern vars
@@ -987,8 +978,7 @@ impl Compiler {
                     }
                     self.emit_heap_load64();
 
-                    let elem_reg = self.next_local_reg;
-                    self.next_local_reg += 1;
+                    let elem_reg = self.claim_slot();
                     self.emit_pop_reg(elem_reg);
 
                     // Bind element pattern vars
