@@ -1,567 +1,426 @@
-# 🛡️ RustAegis
+# 🛡️ RustAegis（中文说明）
 
-> **Next-Generation Virtualization & Obfuscation Framework for Rust**
+> **面向 Rust 的下一代虚拟化与代码混淆框架**
 
 [![Crates.io](https://img.shields.io/crates/v/aegis_vm.svg)](https://crates.io/crates/aegis_vm)
 [![Documentation](https://docs.rs/aegis_vm/badge.svg)](https://docs.rs/aegis_vm)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 
-RustAegis is a research-grade software protection system that compiles Rust code into custom, polymorphic virtual machine bytecode. It is designed to protect sensitive logic against reverse engineering and tampering by moving execution from the native CPU to a secure, randomized software interpreter.
+RustAegis 是研究性质的软件保护系统：把 Rust 代码编译成**自定义的多态 VM 字节码**，把执行从原生
+CPU 搬到随机化的软件解释器里，用于保护关键逻辑不被逆向与篡改。
 
-## 🚀 Key Features
+> **本仓库是 fork**：上游为 Onur Kundakçıoğlu 的 RustAegis，本仓最后一个上游提交是 `69191a4`
+> （2026-04-16）；之后 **88 个提交**全部属于本 fork，集中在**安全加固、性能优化、正确性修复、
+> 工程门禁、调试工具**五块。清单见 [与上游的差异](#-与上游的差异)，实测数字见 [性能对比](#-性能对比)。
 
-*   **Virtualization:** Converts Rust AST directly into a custom stack-based VM instruction set with 98 opcodes (2 are fused superinstructions).
-*   **Native Function Calls:** External functions called inside `#[vm_protect]` are automatically wrapped and executed. No manual setup required.
-*   **Rich Type Support:** Strings, Vectors/Arrays, integers (signed/unsigned), booleans with proper type tracking.
-*   **Heap Memory:** Dynamic memory allocation with automatic cleanup on scope exit.
-*   **Variable Shadowing:** Full Rust-like scoping with nested block support.
-*   **Polymorphism:** The instruction set mapping (Opcode Table) is randomized for every build via a `.build_seed` artifact.
-*   **Code Transformations:** instruction substitution (`INC` → `PUSH 1; ADD`, …) at `standard` and `paranoid` level; Mixed Boolean-Arithmetic (`x + y = (x ^ y) + 2 * (x & y)`) and constant encryption **only** at `level = "paranoid"`.
-*   **Compile-Time Encryption:** Bytecode is AES-256-GCM encrypted with a per-build key and decrypted only at runtime.
-*   **White-Box Cryptography (WBC):** AES key derivation uses the Chow et al. (2002) table scheme, so the AES key exists only at compile time and is rebuilt at runtime from generated tables plus a 64 KiB entropy pool. This raises the cost of key recovery; it does not make a derived key unobservable in memory.
-*   **Polymorphic Padding:** Jump-safe junk/NOP padding at function head and tail, with the build watermark embedded steganographically. Function-granular, not instruction-level.
-*   **Integrity Primitives (opt-in):** Region hashes are generated at build time (`IntegrityTable` / `verify_hash`), but the interpreter does not verify automatically — call them from your protected code.
-*   **WASM Support:** Full WebAssembly compatibility for browser and Node.js environments.
+## 🚀 核心特性
 
-## 📦 Installation
+*   **虚拟化**：把 Rust AST 直接编译成自定义栈式 VM 指令集（98 条 opcode，其中 2 条是融合超指令）。
+*   **原生函数调用**：`#[vm_protect]` 内部调用的外部函数自动封装执行，无需手工接线。
+*   **类型支持**：字符串、Vec/数组、有符号/无符号整数、布尔，带类型跟踪。
+*   **堆内存**：动态分配，作用域退出自动回收。
+*   **变量遮蔽**：完整支持 Rust 式作用域与嵌套块。
+*   **多态**：每次构建由 `.build_seed` 随机化 opcode 映射表。
+*   **代码变换**：`standard` / `paranoid` 档的指令替换（`INC` → `PUSH 1; ADD` …）；MBA 混淆与
+    常量加密**只在** `level = "paranoid"` 启用。
+*   **编译期加密**：字节码用 per-build 密钥做 AES-256-GCM 加密，运行时才解密。
+*   **白盒密码（WBC）**：AES 密钥派生走 Chow et al. (2002) 表方案，密钥只在编译期存在，运行时由
+    生成表 + 64 KiB 熵池重建。它抬高密钥恢复成本，**但不等于密钥在内存中不可观测**。
+*   **多态填充**：函数头尾的跳转安全垃圾/NOP 填充，构建水印隐写其中；粒度是函数，不是指令。
+*   **完整性原语（选装）**：构建期生成区域哈希（`IntegrityTable` / `verify_hash`），解释器**不自动
+    校验**——需要在受保护代码里自己调用。
+*   **寄存器操作数保护（fork 新增）**：寄存器操作数按 per-build 表编码，槽位再按函数名置换。
+*   **WASM 支持**：浏览器与 Node.js 环境可用。
 
-Add the following to your `Cargo.toml`:
+## 📦 安装
 
 ```toml
 [dependencies]
-aegis_vm = "0.2.52"
+aegis_vm = "0.2.53"
 ```
 
-## 🛠️ Usage
+## 🛠️ 用法
 
-Apply the `#[vm_protect]` attribute to any sensitive function you wish to virtualize.
+给需要保护的函数加上 `#[vm_protect]` 即可。
 
 ```rust
 use aegis_vm::vm_protect;
 
-// Standard protection (Polymorphism + Encryption)
+// 标准档：多态 + 加密
 #[vm_protect]
 fn check_password(input: u64) -> bool {
     input == 0xCAFEBABE
 }
 
-// Paranoid protection (Heavy MBA + Obfuscation)
-// Use this for critical logic like key derivation.
+// 偏执档：重度 MBA + 混淆（适合密钥派生这类关键逻辑）
 #[vm_protect(level = "paranoid")]
 fn derive_key(seed: u64) -> u64 {
-    // All arithmetic here is transformed into complex boolean logic
     (seed ^ 0x1234) + 0xABCD
 }
 
-// Advanced: Strings, Arrays, and Control Flow
+// 字符串、数组与控制流
 #[vm_protect(level = "standard")]
 fn compute_checksum() -> u64 {
     let secret = "LICENSE-KEY";
     let weights = [1, 2, 3, 4, 5];
 
-    // String length check
     if secret.is_empty() {
         return 0;
     }
 
-    // Array iteration with weighted sum
     let mut sum: u64 = 0;
     for i in 0..weights.len() {
         sum += weights.get(i) * (i as u64 + 1);
     }
 
-    // Combine with string hash
     sum + secret.len()
 }
 
-// NEW in v0.2.2: Native Function Calls
-fn is_license_valid() -> bool {
-    // External license check logic
-    true
-}
-
-fn log_event(code: u64) {
-    println!("Event: {}", code);
-}
+// 原生函数调用：自动封装
+fn is_license_valid() -> bool { true }
+fn log_event(code: u64) { println!("Event: {}", code); }
 
 #[vm_protect]
 fn check_authorization() -> bool {
-    // External functions are automatically wrapped!
-    let valid: bool = is_license_valid();  // Note: explicit bool type
-
+    let valid: bool = is_license_valid();  // 需要显式标注类型
     if !valid {
-        log_event(1);  // Native call works
+        log_event(1);
         return false;
     }
-
     log_event(0);
     true
 }
 ```
 
-## ⚙️ Architecture & The `.build_seed`
+## ⚙️ 架构与 `.anticheat_build_seed`
 
-RustAegis uses a split architecture:
-1.  **Compiler (`vm-macro`):** Runs at compile time, generating encrypted bytecode.
-2.  **Runtime (`vm`):** Runs inside your application, executing the bytecode.
+分体架构：
 
-### Synchronization via `.anticheat_build_seed`
-To ensure the compiler uses the exact same encryption keys and opcode mapping that the runtime expects, the system generates a temporary artifact named `.anticheat_build_seed` in your project root during the build process.
+1.  **编译器（`vendor/aegis_vm_macro`）**：编译期运行，生成加密字节码。
+2.  **运行时（`aegis_vm`）**：在应用内执行字节码。
 
-*   **Local Development:** This happens automatically. If you encounter a "Build ID mismatch" error, simply run `cargo clean` to regenerate the seed.
-*   **CI/CD:** The seed is unique to each build environment. Do **not** commit `.anticheat_build_seed` to version control if you want unique polymorphism for every deployment.
-*   **Reproducible Builds:** If you need exactly the same VM bytecode across different machines, you can set the `ANTICHEAT_BUILD_KEY` environment variable. This overrides the random generation.
+### 通过 `.anticheat_build_seed` 对齐两端
+
+编译器与运行时必须用**同一套**加密密钥与 opcode 映射。构建期会在项目根目录生成
+`.anticheat_build_seed`（**不入库**）来传递这一信息。
+
+*   **本地开发**：自动生成。遇到 “Build ID mismatch” 时 `cargo clean` 重新生成即可。
+*   **CI/CD**：seed 与构建环境绑定；想让每次部署都不同，就不要把 `.anticheat_build_seed` 入库。
+*   **可复现构建**：设置 `ANTICHEAT_BUILD_KEY` 可固定 seed；但**熵池仍取 `/dev/urandom`**，
+    所以产物不是逐字节可复现的（时间戳走 `SOURCE_DATE_EPOCH`；换机器重建请先 `cargo clean`）。
 
 ```bash
-# For reproducible builds (same opcodes, same keys)
 export ANTICHEAT_BUILD_KEY="my-secret-company-build-key"
 cargo build --release
 ```
 
-## 🔍 Analysis & Reverse Engineering
+## 🔍 逆向视角：保护是怎么实现的
 
-RustAegis significantly complicates static and dynamic analysis by flattening control flow and obfuscating data flow.
+RustAegis 通过平坦化控制流、混淆数据流，显著拉高静态与动态分析成本。
 
-### Indirect Threading Dispatch
+### 间接线程调度
 
-The VM uses indirect threading (function pointer table) instead of a traditional switch-case dispatcher. This eliminates recognizable patterns in binary analysis:
+VM 不用传统 `switch-case` 分发，而是「查表 → 加载函数指针 → 间接调用」：
 
-**Traditional Switch-Case:**
+**传统 switch-case：**
 ```asm
-cmp x8, #0x01      ; Compare opcode
-b.eq handler_push  ; Branch to handler
+cmp x8, #0x01      ; 比较 opcode
+b.eq handler_push  ; 跳转处理函数
 cmp x8, #0x02
 b.eq handler_pop
 ...
 ```
 
-**Indirect Threading (RustAegis):**
+**间接线程（RustAegis）：**
 ```asm
-ldrb w8, [decode_table, opcode]   ; Decode shuffled opcode
-ldr  x9, [handler_table, x8, lsl#3] ; Load handler pointer
-blr  x9                            ; Indirect call
+ldrb w8, [decode_table, opcode]    ; 先解码洗牌后的 opcode
+ldr  x9, [handler_table, x8, lsl#3]; 载入处理函数指针
+blr  x9                            ; 间接调用
 ```
 
-This approach:
-- Eliminates ~10KB switch-case pattern → ~800 bytes dispatcher
-- No sequential CMP/branch patterns visible in IDA/Ghidra
-- Handler functions distributed across binary
-- Opcode mapping hidden in runtime table lookup
+效果：分发器从 ~10 KB 的 switch-case 模式缩到 ~800 字节；IDA/Ghidra 里看不到连续的
+CMP/branch 特征；处理函数散落在二进制各处；opcode 映射藏在运行时查表里。
 
-### Control Flow Flattening
+### 控制流平坦化
 
-The original control flow (if/else, loops) is flattened into data-driven jumps within the interpreter loop.
+原本的 `if` / `else` / 循环被压进解释器循环内的数据驱动跳转。
 
-**Native CFG:**
-Distinct blocks for `if`, `else`, and `return`, easily readable by decompilers.
+**原生 CFG**：`if`、`else`、`return` 各有独立基本块，反编译器一读就懂。
 
-![Native Control Flow](docs/images/check_license_native_02_control_flow.png)
-*Figure 1: Native assembly of the license check function. Logic is linear and easy to follow.*
+![原生控制流](docs/images/check_license_native_02_control_flow.png)
+*图 1：license 校验函数的原生汇编，逻辑线性、易跟。*
 
-**VM CFG:**
-A single "God Node" (the dispatcher) with edges pointing back to itself. The actual logic is hidden in the bytecode data, not the CPU instructions.
+**VM CFG**：只剩一个「上帝节点」（分发器）不断指回自身，真正的逻辑藏在字节码数据里，不在 CPU 指令里。
 
-![VM Control Flow Graph](docs/images/check_license_vm_02_control_flow.png)
-*Figure 2: The same function protected by the VM. The control flow is flattened into the VM's fetch-decode-execute loop.*
+![VM 控制流图](docs/images/check_license_vm_02_control_flow.png)
+*图 2：同一函数被 VM 保护后，控制流被平坦化进取指-译码-执行循环。*
 
-### Arithmetic Obfuscation (MBA)
+### 算术混淆（MBA）
 
-At `level = "paranoid"` (only), instead of a single `ADD` instruction the analyst sees a randomized sequence of stack operations implementing mathematically equivalent formulas like:
-`x + y = (x ^ y) + 2 * (x & y)` or `(x | y) + (x & y)`. With the default `standard` level no MBA is emitted.
+仅在 `level = "paranoid"`：分析者看不到单条 `ADD`，而是一串随机化的栈操作，实现
+`x + y = (x ^ y) + 2 * (x & y)` 或 `(x | y) + (x & y)` 这类等价式。默认的 `standard` 档不发射 MBA。
 
-![Arithmetic Obfuscation Graph](docs/images/01_arithmetic_flow_graph.png)
-*Figure 3: Even a simple arithmetic function explodes into a complex graph due to MBA transformations and the VM dispatcher overhead.*
+![算术混淆图](docs/images/01_arithmetic_flow_graph.png)
+*图 3：一个简单算术函数在 MBA 变换与分发器开销下都会炸成复杂图。*
 
-## 🛡️ Protection Scope (what is actually wired in)
+## 🛡️ 保护范围（真正接入运行时的是哪些）
 
-Several protections in this repository are **implemented but not on the runtime path**. Audited against the code of `v0.2.52`; treat this list as the authoritative statement of what you get.
+本仓部分保护**已实现但不在运行时路径上**。以 `v0.2.53` 代码为准，本清单是权威说明。
 
-On the interpreter path (every `#[vm_protect]` call):
+**在解释器路径上**（每次 `#[vm_protect]` 调用都会经过）：
 
-*   Per-build opcode permutation (`OPCODE_ENCODE` / `OPCODE_DECODE`) + indirect dispatch table — `src/handlers/dispatch.rs`, called from `src/engine.rs`.
-*   AES-256-GCM bytecode decryption with HMAC-SHA256 derived keys (`src/crypto.rs`) and header validation: magic, format version, build id, length (`src/bytecode.rs`).
-*   White-box key derivation — `src/whitebox/` (`derive_bytecode_key` / `derive_smc_key` / `derive_nonce`).
-*   Per-build randomized constants: `MAGIC`, `FNV_BASIS/PRIME` (32/64), `native_ids`, watermark, `BUILD_ID`.
-*   Instruction budget (`MAX_INSTRUCTIONS`), stack and heap caps (`src/state.rs`).
-*   Native calls routed through a registry table with shuffled IDs (`src/native.rs`).
+*   按构建的 opcode 置换（`OPCODE_ENCODE` / `OPCODE_DECODE`）+ 间接分发表
+    （`src/handlers/dispatch.rs`，由 `src/engine.rs` 调用）。
+*   AES-256-GCM 解密字节码（HMAC-SHA256 派生密钥，`src/crypto.rs`）与头部校验：magic、
+    格式版本、build id、长度（`src/bytecode.rs`）。
+*   白盒密钥派生（`src/whitebox/`：`derive_bytecode_key` / `derive_smc_key` / `derive_nonce`）。
+*   按构建随机化的常量：`MAGIC`、`FNV_BASIS/PRIME`（32/64 位）、`native_ids`、水印、`BUILD_ID`。
+*   指令预算 `MAX_INSTRUCTIONS`、栈与堆上限（`src/state.rs`）。
+*   原生调用经洗牌 ID 的注册表转接（`src/native.rs`）。
+*   **寄存器操作数编码 + 每函数槽位置换**（fork 新增，`REG_ENCODE` / `REG_DECODE`）。
 
-Implemented but **not** wired in — call them explicitly, or do not count on them:
+**已实现但未接线**——需要显式调用，或者干脆别指望：
 
-| Item | Status |
+| 项 | 状态 |
 |---|---|
-| `src/smc.rs` rolling re-encryption engine (`execute_smc`) | The main `execute()` loop does not use it |
-| `src/integrity.rs` region hash table (`IntegrityTable` / `verify_hash`) | No automatic verification in the interpreter |
-| `special::TIMING_CHECK` runtime handler | The proc-macro does not emit it — its `anti_analysis` module is disabled pending jump-offset recalculation |
-| `whitebox::whitebox_decrypt` | `unimplemented!()` — only the encryption direction exists |
-| `REGISTER_MAP` / `REGISTER_REVERSE` / entropy-pool metadata in `build_config` | Generated at build time; not consumed by this crate |
+| `src/smc.rs` 滚动重加密（`execute_smc`） | 主 `execute()` 循环不使用它 |
+| `src/integrity.rs` 区域哈希表 | 解释器不自动校验 |
+| `special::TIMING_CHECK` 运行时 handler | 宏不发射（`anti_analysis` 因跳转偏移重算而停用） |
+| `whitebox::whitebox_decrypt` | `unimplemented!()`，只有加密方向 |
+| `build_config` 的 `REGISTER_MAP` / 熵池元数据 | 构建期生成，本 crate 不消费 |
 
-## ⚡ Performance & Constraints
+## 🔀 与上游的差异
 
-Virtualization comes with a cost. RustAegis is designed for **security**, not speed.
+上游基线 `69191a4`（2026-04-16，Onur Kundakçıoğlu）；此后 88 个提交全部属于本 fork，
+每条都能在 `git log` 与 `docs/adr/` 里查到依据。
 
-*   **Performance (measured, not estimated):** release build, `taskset`-pinned single core, x86_64 Intel i5-8265U, best of 5 per configuration over 6 runs (spread <15%):
+### 一、安全加固（对抗恶意字节码 / 抬高逆向成本）
 
-    | Workload | Native | `standard` | `paranoid` | Slowdown |
-    |---|---|---|---|---|
-    | Arithmetic call (~20 VM instructions) | 1.3 ns | ~220 ns | ~690 ns | ~150x / ~470x |
-    | `fib(20)` (~150 VM instructions) | 5.2 ns | ~1850 ns | — | ~370x |
-    | `sum(2000)` (2000 loop iterations) | 2.2 µs | ~135 µs | — | ~62x |
-    | First call of a protected function | — | 0.9–1.8 ms | — | one-time per function |
+| 改动 | 说明 |
+|---|---|
+| **寄存器操作数编码 + 每函数槽位置换**（`cb693a2`） | 操作数按 per-build 表编码，槽位用 `seed ^ FNV-1a(函数名)` 置换；决议 `2026-11-28-register-operand-protection.md` |
+| **Paranoid 档回退全部算术融合**（`cb22e78`） | 融合指令等于「一条指令做完一次算术」，把 MBA 的形态优势抹平；回退成栈式后重新进入替换层 |
+| **MBA 草稿寄存器与临时池隔离 + 三变体全启用**（`5f73ef7`） | 此前 `DoubleOrMinusXor` 等变体从未被发射（死代码）；草稿槽固定 254/255 并避开变量区 |
+| **MBA 操作数必须编码**（`2c702aa`） | 原来直接写原始 254/255，运行时解码后撞上活变量 → 某些 seed 下循环只跑一轮；已修并加逆表回归用例 |
+| **移位指令分档**（`2abf5df` / `951023c`） | SHL 替换、SHR 接入替换层、Paranoid 回退融合，字节码里不再出现直白移位 |
+| **GCM nonce 每次随机**（`2e7425a`） | 原来同名函数复用 nonce；决议 `2026-11-28-gcm-nonce-uniqueness.md` |
+| **native ABI 8 字节边界**（`c99e727`） | 返回值限定「≤8 字节且无需 Drop」，否则编译期拒绝（避免跨 VM 边界丢析构） |
+| **静默吞错一律 fail-closed**（`b3d5bd6`） | 错误分支不再静默继续；决议 `2026-11-29-silent-error-fail-closed.md` |
+| **未知变量类型显式建模**（`9440a15`） | 除法/取模与字段访问不再替用户猜类型 |
+| **SMC 执行状态 O(1) 搬运**（`afa0444`） | 单次执行分配 **708 MiB → 1.54 MiB** |
+| **堆尾回收**（`90372d3`） | 紧贴 bump 顶端的块被释放时真正归还内存 |
+| **边界算术改 `checked_add`**（`c263343`） | 堵掉字节码可触发的宿主 panic |
+| **字符串解密结果接缓存**（`44d14b5`） | 修掉按调用次数线性泄漏 |
+| **i64 右移改成真正的算术移位**（`970d03b`） | 新增 `SAR` / `SAR_REG_IMM` |
 
-    Cost model — use this to estimate your own workload instead of the table above:
+### 二、性能（相对本 fork 自身基线，均为同构建 A/B 实测）
 
-    *   **per call: ~47 ns fixed** — `VmState::new()` allocates only the register file and the value stack (heap / free list / call stack grow on demand), plus input packing and result extraction.
-    *   **per VM instruction: ~6 ns** — 2.3 ns dispatch (fetch, `OPCODE_DECODE` lookup, indirect handler call) + 3.3 ns handler work (measured on NOP-only and arithmetic-only bytecode).
-    *   **per loop iteration: ~67 ns** — a `for` loop compiles to ~11 VM instructions; the loop condition and increment are fused superinstructions (`CMP_REG_REG_JGE`, `INC_REG`) as of 0.2.53.
-    *   **cold start: 1–2 ms per protected function, once per process** — white-box table init, key derivation, AES-GCM decrypt, integrity hash; afterwards the decrypted bytecode is cached in a `SpinOnce`.
+| 改动 | 实测 |
+|---|---|
+| 超指令第一轮：`CMP_REG_REG_JGE` / `INC_REG` | 循环密集 −30%，`fib(20)` −29% |
+| 超指令第二轮：`ADD_REG_*` / `MUL_REG_*` | 循环密集 −33%，迭代 `fib(20)` −20% |
+| `CMP_REG_REG_JCC` 融合 `while`/`if` 条件 | 本地边界循环 −49% |
+| 标量参数在序言读进寄存器（`NATIVE_READ_REG`） | 参数边界循环 −48% |
+| 栈式 ISA 三层优化（窥孔 / 超指令 / RegPool） | `arith` −51.3%、`bitmix` −45.3%、`sum` −55.3% |
+| 去掉热路径上的 `NativeRegistry` 重建与多余预分配 | 每次 `execute()` 固定成本 441 → 47 ns |
 
-    Round-4 argument prologue: scalar arguments are read into registers once at function entry
-    instead of emitting `NATIVE_READ` at every use site. Argument-bound loops: **−48%** (measured A/B),
-    and it is what finally makes round-3's `CMP_REG_REG_JCC` fire on `while i < n`.
-    Round-3 `CMP_REG_REG_JCC` (generic register compare-and-branch for `while`/`if` conditions)
-    halves local-bound loops (measured A/B: 192 000x → 97 000x) but does **not** fire when the loop
-    bound is a function argument, because arguments are read through `NATIVE_READ` rather than
-    registers. Round-2 superinstructions (0.2.53: `ADD_REG_IMM` / `ADD_REG_REG` / `MUL_REG_IMM` / `MUL_REG_REG`)
-    were measured with an A/B harness — same binary, same build seed, alternating runs, 5 rounds:
-    loop-heavy code **−33%**, iterative `fib(20)` **−20%**. Absolute ratios swing 2–4x with machine
-    load, so only same-round relative deltas are quoted.
+### 三、正确性修复（fork 之前就存在的缺陷）
 
-    Consequences: short functions called in hot loops are the worst case (~150x); instruction-heavy loops converge to ~60x. Measurement note: VM timings swing 2–4x on a loaded or frequency-scaling machine — pin to a core (`taskset -c N`) and take the minimum of several runs before quoting a ratio.
-*   **Usage:** Apply `#[vm_protect]` **only** to sensitive functions (license checks, key generation, encryption logic). Do **not** virtualize tight loops in performance-critical rendering or physics code — a virtualized loop costs ~67 ns per iteration.
-*   **Supported Platforms:** Works on `x86_64`, `aarch64`, `wasm32`, and any platform supported by Rust `std` or `alloc` (no_std compatible).
+*   **`==` / `!=` / `is_empty()` 每次多留一格栈**（`01eb255`）：用 `XOR` 判等却没 `DROP` 死值，
+    放进循环就逐轮累加。修复后 `tests/stack_leak_probe.rs` 的 `#[ignore]` 全部去掉，n=1000 不再撞栈上限。
+*   **编译期栈平衡断言**（`01eb255`）：`compiler/stackcheck.rs` 在 `emit_op` 推进栈深、跳转登记目标
+    深度、`mark_label` 时比对，循环回边当场现形。
+*   **非加法子表达式被编成乘法**（`9a575fb`）：`x >> (shift + 1)` 曾被算成 `x * (shift + 1)`。
+*   **表达式语义对拍套件**（`3596a77`）：VM 结果 vs 原生 Rust 求值，逐表达式对拍。
+*   **seed 无关的测试**（`56c6fb8` 等）：不再把 opcode 字面量写死，改按构建表取值。
 
-## 📂 Examples
+### 四、工程与门禁
 
-Check the `examples/` directory for complete test cases:
+*   **单命令自查**：`./scripts/check.sh`（clippy `--all-targets -D warnings` → 全量 `cargo test`
+    → 文档门禁）；`./scripts/check.sh --fast` 约 60 秒。
+*   **多 seed 验收**：seed 相关的产物 bug 单 seed 全绿毫无意义（本仓踩过两次），见 `./scripts/dbg.sh seeds`。
+*   **决策记录**：`docs/adr/{accepted,draft,rejected}/`，格式由 `scripts/validate_adr.py` 强制。
+*   **CI**：工具链追最新 stable、版本进日志（不钉 `rust-toolchain.toml`）；`actions/checkout` v4 → v7。
 
-*   `001_test.rs`: Native function call support demo.
-*   `01_arithmetic.rs`: Demonstrates MBA transformations.
-*   `02_control_flow.rs`: Demonstrates if/else logic protection.
-*   `03_loops.rs`: Demonstrates loop virtualization.
-*   `04_wasm.rs`: Demonstrates WASM integration.
-*   `05_whitebox_crypto.rs`: Demonstrates White-Box Cryptography key protection.
-*   `06_native_calls.rs`: Manual NativeRegistry usage (legacy).
-*   `07_native_call_macro.rs`: Automatic native call via macro.
-*   `08_async_vm.rs`: **NEW** - Async VM with state machine obfuscation (experimental).
-*   `wasm_test/`: Complete WASM test project with `wasm-pack`.
+### 五、调试工具（fork 新增，决议 `2026-11-29-fast-debug-tooling.md`）
 
-Run them with:
+以前定位一个「某个 seed 下算错」的 bug，每验证一个假设都要 `touch` + 重编译（≈40 秒/轮）。现在：
+
+```bash
+./scripts/dbg.sh one   <test-file> [filter]   # 单用例，秒级
+./scripts/dbg.sh bc    <test-file> [filter]   # AEGIS_BC=1 运行期反汇编最终字节码
+./scripts/dbg.sh trace <test-file> [filter]   # AEGIS_TRACEALL=1 逐条已执行指令
+./scripts/dbg.sh seeds <test-file> 8          # 8 个固定 seed 扫通过率
+./scripts/dbg.sh fast                         # ≈60 秒快门禁
+./scripts/dbg.sh gate                         # 全量门禁
+```
+
+*   **观测开关运行期生效**：`AEGIS_BC` / `AEGIS_TRACEALL` 读环境变量，同一份二进制反复开关，不重编译。
+*   **解码只用本构建自己的表**：离线保存的 `target/.anticheat_opcode_table` 很容易属于另一次构建
+    （熵池取 `/dev/urandom`），拿它解码会得出错误的指令名。
+*   **编译期槽位审计**：`emit_reg` 只接受「已发放的槽」或保留池 `248..=255`，把「寄存器撞号」
+    从「某些 seed 下静默错值」变成编译期红灯。
+
+## ⚡ 性能对比
+
+虚拟化必然有代价。RustAegis 优先**安全**，不是速度。
+
+### 1. 原生 vs VM（release、`taskset` 绑核、x86_64 Intel i5-8265U、best-of-5）
+
+| 负载 | 原生 | `standard` | `paranoid` | 倍率 |
+|---|---|---|---|---|
+| 算术调用（约 20 条 VM 指令） | 1.3 ns | ~220 ns | ~690 ns | ~150x / ~470x |
+| `fib(20)`（约 150 条） | 5.2 ns | ~1850 ns | — | ~370x |
+| `sum(2000)`（2000 次循环） | 2.2 µs | ~135 µs | — | ~62x |
+| 受保护函数首次调用 | — | 0.9–1.8 ms | — | 每函数一次性 |
+
+成本模型（估自己的负载比套表更准）：
+
+*   **每次调用 ≈ 47 ns 固定**：`VmState::new()` 只分配寄存器文件与值栈（堆/空闲链表/调用栈按需增长），
+    加上入参打包与结果取出。
+*   **每条 VM 指令 ≈ 6 ns**：2.3 ns 分发（取指、`OPCODE_DECODE` 查表、间接调用）+ 3.3 ns handler。
+*   **每次循环迭代 ≈ 67 ns**：`for` 编译成约 11 条指令，条件与自增已融合为超指令。
+*   **冷启动 1–2 ms/函数**：白盒表初始化、密钥派生、AES-GCM 解密、完整性哈希；之后解密后的字节码
+    缓存在 `SpinOnce` 里。
+
+**结论**：热循环里的短函数是最坏情况（~150x），指令密集的循环收敛到 ~60x。
+测量提示：VM 计时在负载高或降频的机器上会摆动 2–4 倍——报倍率前请绑核（`taskset -c N`）并取多次最小值。
+
+### 2. 分叉后的优化效果（相对本 fork 基线，同一构建 A/B）
+
+| 阶段 | 负载 | 变化 |
+|---|---|---|
+| 栈式 ISA 三层优化 | `arith` | 291.8x → 140.4x（**−51.3%**） |
+| | `bitmix` | 173.0x → 94.7x（**−45.3%**） |
+| | `sum` | 159.6x → 71.5x（**−55.3%**） |
+| | `branchy` / `arrloop` / `writeback` / `fib` | 优化前**跑不完**（栈泄漏）→ 现可跑 |
+| 栈搬运条数（`locals_heavy`） | 331 → 209 条/次（−36.9%） | 搬运占比 58.6% → 48.8% |
+| 调用固定成本 | 441 ns → 47 ns | 去掉重建注册表与多余预分配 |
+
+**这些数字不可相加**：来自不同轮次、不同构建；每次改动都会让注入点整体漂移（分辨率下限约 ±15%）。
+只有「同一轮、同构建、ABBA 交替」的差值才可当结论。
+
+### 3. 安全加固的代价
+
+| 加固 | 代价 |
+|---|---|
+| 寄存器操作数编码 + 槽位置换（P1） | **+6.6%**（ABBA：编码 ON 398.2 / 397.4 µs，OFF 372.9 / 373.7 µs，同组差 ≤0.2%） |
+| Paranoid 档 MBA 全量替换 | 计入上表 `paranoid` 倍率（约 3 倍于 standard） |
+| 编译期槽位审计 | **零运行时开销**（只在宏展开时检查） |
+
+> **关于「上游 vs 本 fork」的直接对比**：没有做同机 A/B。上游没有本仓的 bench harness
+> （`benches/vm_workloads.rs` 是分叉后才引入的），且 opcode/寄存器表按构建随机化，两版不能对拍
+> 同一份产物。因此上表只给**同构建内**的相对差值；跨版本只能定性：本 fork 在保持栈式 ISA 形态
+> 不变的前提下，把真实负载每迭代耗时砍掉 45%–55%，同时新增寄存器操作数保护（+6.6%）。
+
+## 📂 示例
+
 ```bash
 cargo run --example 001_test
 cargo run --example 01_arithmetic
+cargo run --example 02_control_flow
+cargo run --example 03_loops
 cargo run --example 07_native_call_macro
 cargo run --example 08_async_vm --features async_vm
-
-# For WASM tests
-cd examples/wasm_test
-wasm-pack test --node
 ```
 
-## 🌐 WASM Support
+`examples/` 覆盖：原生函数调用（`001_test` / `06_native_calls` / `07_native_call_macro`）、
+MBA 变换（`01_arithmetic`）、控制流（`02_control_flow`）、循环（`03_loops`）、
+WASM（`04_wasm` 与 `wasm_test/`）、白盒密钥（`05_whitebox_crypto`）、
+异步 VM（`08_async_vm`，实验性）。
 
-RustAegis fully supports WebAssembly. To use with WASM:
+## 🌐 WASM 支持
 
-### Setup
 ```bash
-# Add WASM target
 rustup target add wasm32-unknown-unknown
-
-# Install wasm-pack (optional, for building/testing)
-cargo install wasm-pack
+cargo install wasm-pack   # 可选
 ```
 
-### Cargo.toml Configuration
 ```toml
 [dependencies]
 aegis_vm = { version = "0.2.53", default-features = false }
 wasm-bindgen = "0.2"
 ```
 
-### Usage Pattern
-Since `#[vm_protect]` and `#[wasm_bindgen]` cannot be combined directly, use a wrapper:
+> WASM 构建必须 `default-features = false`：`src/lib.rs` 的 `compile_error!` 要求
+> `whitebox` 或 `whitebox_lite`，这条组合等价于 `whitebox_lite`（约 50 KB，仅 T-boxes）。
+
+`#[vm_protect]` 与 `#[wasm_bindgen]` 不能直接叠加，用包装函数：
 
 ```rust
 use aegis_vm::vm_protect;
 use wasm_bindgen::prelude::*;
 
-// VM-protected implementation
 #[vm_protect(level = "debug")]
-fn secret_impl(x: u64) -> u64 {
-    x ^ 0xDEADBEEF
-}
+fn secret_impl(x: u64) -> u64 { x ^ 0xDEADBEEF }
 
-// WASM export wrapper
 #[wasm_bindgen]
-pub fn secret(x: u64) -> u64 {
-    secret_impl(x)
-}
+pub fn secret(x: u64) -> u64 { secret_impl(x) }
 ```
 
-### Building WASM
 ```bash
 cd examples/wasm_test
-
-# Build for web
-wasm-pack build --target web --release
-
-# Run tests with Node.js
+wasm-pack build --target web --release   # 产物在 pkg/
 wasm-pack test --node
-
-# Run tests in headless browser
 wasm-pack test --headless --firefox
 ```
 
-The compiled `.wasm` file will be in `pkg/` directory.
+## 🧪 实验特性：异步 VM（`async_vm`）
 
-## 🧪 Experimental Features
+> **状态：实验性**，仅供测试与研究。
 
-### Async VM Engine (`async_vm`)
+把 VM 执行循环改写成 async/await 状态机，多一层反分析：调试器单步看到的是执行器状态切换，
+不是直接逻辑；yield 点按间隔注入状态转移（`YIELD_MASK` 由构建 seed 派生，间隔 64–256 条指令）。
 
-> **Status:** Experimental - Use for testing and research only
-
-The Async VM feature transforms the VM execution loop into an async/await state machine, adding an extra layer of obfuscation against reverse engineering.
-
-**How it works:**
-- Rust compiler transforms `async fn` into a complex state machine enum
-- Debuggers stepping through code see executor transitions instead of direct logic
-- Yield points inject state transitions at configurable intervals
-
-**Enable:**
 ```toml
-[dependencies]
 aegis_vm = { version = "0.2.53", features = ["async_vm"] }
 ```
 
-**Usage:**
 ```rust
 use aegis_vm::async_vm::execute_async;
-
-// Same as execute(), but uses async state machine internally
 let result = execute_async(&bytecode, &input)?;
 ```
 
-**Trade-offs:**
-| Aspect | Impact |
-|--------|--------|
-| Binary size | +5-10KB (state machine code) |
-| Performance | ~2-5% overhead (yield points) |
-| Analysis difficulty | Harder to trace in debuggers |
+代价：二进制 +5–10 KB，性能约 2–5% 开销。它只是混淆层，不是密码学安全。
 
-**Note:** This is an obfuscation layer, not cryptographic security. A skilled analyst can still reverse the state machine given enough time.
+## 🧰 开发与门禁
 
-## 📋 Changelog
-
-### v0.2.53
-
-- **Superinstruction fusion, round 1**: `CMP_REG_REG_JGE` (loop condition) and `INC_REG` (loop increment)
-  cut 7 dispatches per `for` iteration. Measured: `sum(2000)` −30%, `fib(20)` −29%.
-- **Superinstruction fusion, round 2**: `ADD_REG_IMM`, `ADD_REG_REG`, `MUL_REG_IMM`, `MUL_REG_REG`
-  let assignments compile straight into a register instead of `PUSH;PUSH;OP;POP`.
-  Measured (A/B, 5 alternating rounds): loop-heavy −33%, iterative `fib(20)` −20%.
-- **Superinstruction fusion, round 3**: `CMP_REG_REG_JCC` replaces the ~10-instruction
-  `while`/`if` condition sequence with one dispatch when both operands are registers.
-  Local-bound loops: **−49%**.
-- **Argument prologue (0.2.53)**: scalar args are hoisted into registers at entry, so `while i < n`
-  no longer pays a `NATIVE_READ` per iteration and the round-3 fusion applies. Argument-bound
-  loops: **−48%** (A/B).
-- **`aegis_vm_macro` 0.2.52** is now vendored in `vendor/aegis_vm_macro` so the emitting side and
-  the runtime can evolve together. New opcodes are **appended** to `BASE_OPCODES`, so every
-  pre-existing opcode keeps its shuffled value — old bytecode stays valid.
-- **Per-call overhead**: no longer rebuilds the 256-entry `NativeRegistry` each `execute()`
-  (was 271 ns/call), and `VmState::new()` only preallocates what the hot path uses.
-  441 ns → 47 ns per call.
-
-### v0.2.51
-
-**Bug Fixes (GitHub Issue #1):**
-*   **Missing `spin` Dependency:** Added `spin = "0.10"` to dependencies.
-*   **cfg Warning Fix:** Removed `#[cfg(feature = "std")]` that checked wrong crate.
-*   **no_std Compatibility:** Generated code now uses `aegis_vm::SpinOnce` and `aegis_vm::StdVec` re-exports instead of requiring user crate to have these dependencies.
-
-### v0.2.3
-
-**Async VM Engine (Experimental):**
-*   **State Machine Obfuscation:** New `async_vm` feature transforms VM dispatch loop into async/await state machine, complicating control flow analysis in debuggers.
-*   **Custom Micro-Executor:** Zero-dependency `block_on` implementation (~60 lines) with `no_std` support.
-*   **Polymorphic Yield Mask:** `YIELD_MASK` constant derived from build seed - yield frequency varies per-build (64-256 instruction intervals).
-*   **Battery-Friendly:** Uses `std::thread::yield_now()` or `core::hint::spin_loop()` instead of busy-spin.
-
-**New Module Structure:**
-```
-src/async_vm/
-├── mod.rs        # Module exports
-├── executor.rs   # block_on + noop_waker
-├── yielder.rs    # YieldNow future
-└── engine.rs     # Async run loop
+```bash
+./scripts/check.sh                          # clippy --all-targets -D warnings + 全量测试 + 文档门禁
+./scripts/check.sh --fast                   # 约 60 秒快速回路
+./scripts/dbg.sh <子命令>                    # 快速调试（见「调试工具」）
+python3 scripts/validate_adr.py docs/adr    # 决议格式校验
 ```
 
-**API:**
-*   `execute_async(code, input)` - Async version of `execute()`
-*   `execute_async_with_natives(code, input, registry)` - With native function support
-*   `VmState::get_yield_mask()` / `set_yield_mask()` - Runtime yield configuration
+改动约定（详见 `AGENTS.md`）：
 
-**CI/CD:**
-*   Added `async_vm` job to GitHub Actions workflow
+*   行为变更先写红测试；红了不许改断言迁就实现；
+*   clippy 必须带 `--all-targets` 且追最新 stable，新 lint 真修不 `#[allow]`；
+*   改 opcode / 构建契约（`BUILD_SEED` / `OPCODE_ENCODE` / `OPCODE_DECODE` / 熵池）等于同时改宏与
+    运行时两端，必须同轮升级 `aegis_vm_macro` 版本并写决议；
+*   有真实取舍的改动写 `docs/adr/`，正文只写当前状态。
 
-### v0.2.2
+## 📋 版本历史（摘要）
 
-**Native Function Call Support:**
-*   **Automatic External Function Calls:** Functions called inside `#[vm_protect]` are now automatically wrapped and executed via native call mechanism. No manual `NativeRegistry` setup required.
-*   **Function Table Pattern:** Macro generates wrapper functions (`fn(&[u64]) -> u64`) and creates a native function table at compile-time.
-*   **`NATIVE_CALL` Opcode:** New opcode `0xF0 <index> <arg_count>` for calling external functions from VM bytecode.
-*   **`execute_with_native_table()`:** New engine function that accepts a native function table for macro-generated code.
+| 版本 | 要点 |
+|---|---|
+| v0.2.53 | 超指令两轮融合（`CMP_REG_REG_JGE`/`INC_REG`、`ADD_REG_*`/`MUL_REG_*`）；寄存器操作数保护；编译期栈平衡断言 |
+| v0.2.52 | 宏 vendor 进仓；白盒密码强化；MBA 变体全覆盖 |
+| v0.2.3 | 异步 VM（状态机混淆，实验性）；类型跟踪与内存清理 |
+| v0.2.2 | 原生函数调用自动封装；`!bool` 逻辑非修复 |
+| v0.2.1 | 间接线程调度（分发器 ~10 KB → ~800 B）；字符串加密；宏零 panic |
+| v0.1.52 | `match` 表达式与模式匹配；提前退出的堆清理 |
+| v0.1.5 | 编译器模块化；变量遮蔽；有符号除法 `IDIV`/`IMOD` |
+| v0.1.4 | 堆内存（bump 分配器）、字符串/向量操作、类型转换 |
+| v0.1.3 | `ValueCryptor` 常量加密链；区域完整性哈希 |
+| v0.1.2 | WASM / `no_std`；指令替换全家桶（Add/Sub/Mul/Xor、死代码、不透明谓词） |
+| v0.1.1 | 首个公开版本：60+ opcode、MBA、AES-256-GCM、opcode 洗牌 |
 
-**Boolean NOT Fix:**
-*   **Logical NOT for Booleans:** Fixed `!bool` operator to use XOR instead of bitwise NOT. Previously `!true` would return `0xFFFFFFFFFFFFFFFE` (truthy), now correctly returns `0` (false).
-*   **Type Detection:** Added `is_bool_expr()` to detect boolean expressions and apply correct NOT semantics.
+## ⚠️ 免责声明
 
-**Improved Error Messages:**
-*   **Macro Call Detection:** Rust macros (`println!`, `log::error!`, etc.) now produce clear error: `"Macro calls not supported in VM: println!(...). Use a native function wrapper instead."`
-*   **Region Check Fix:** Fixed `decrypted` → `bytecode` variable name in paranoid mode region integrity check.
+本项目用于**教育与安全研究**，演示软件保护、代码混淆与编译器理论中的概念。请只在自有或已获授权的
+代码上使用。作者不对因使用本项目造成的任何直接或间接损失负责。
 
-**New Example:**
-*   `examples/001_test.rs`: Demonstrates native call support with VM-protected functions calling external functions.
-
-**Important Notes:**
-*   Use explicit type annotations for bool returns from function calls: `let result: bool = some_function();`
-*   Supported argument/return types: `u64`, `u32`, `i64`, `i32`, `u16`, `u8`, `bool`, `char`
-
-### v0.2.1
-
-**Security Hardening:**
-*   **Indirect Threading Dispatch:** Replaced traditional switch-case dispatcher with function pointer table lookup. This eliminates recognizable VM patterns in binary analysis - dispatcher reduced from ~10KB to ~800 bytes.
-*   **String Obfuscation:** All error messages and internal strings are now encrypted at compile-time using `aegis_str!` macro. Strings are decrypted only when accessed at runtime.
-*   **Panic-Free Proc-Macro:** Removed all panic messages from proc-macro that could leak implementation details. Errors now use generic codes (E01-E05).
-*   **Demo String Removal:** Removed 1KB+ demo/documentation strings that exposed WBC implementation details.
-
-**Architecture Improvements:**
-*   **Handler Module Reorganization:** All 87 opcode handlers moved to dedicated `handlers/` directory with category-based modules (stack, arithmetic, control, memory, etc.).
-*   **Unified Handler Type:** All handlers now use `fn(&mut VmState, &NativeRegistry) -> VmResult<()>` signature for consistent dispatch.
-*   **Const Handler Table:** Handler table is `const` (not `static`) for no_std/WASM compatibility.
-
-**Binary Analysis Results:**
-| Metric | Before | After |
-|--------|--------|-------|
-| Dispatcher Size | ~10KB | ~800 bytes |
-| Pattern Visibility | CMP/branch chains | Single indirect call |
-| String Exposure | Plaintext errors | Encrypted at rest |
-
-### v0.1.52
-
-**Pattern Matching Engine:**
-*   **Full Match Expression Support:** Comprehensive `match` expression compilation with 45 dedicated tests.
-*   **Pattern Types Supported:**
-    *   Literal patterns: `1`, `42`, `"hello"`
-    *   Variable bindings: `n`, `x`
-    *   Wildcard: `_`
-    *   Range patterns: `1..=5`, `1..10`
-    *   Or patterns: `1 | 2 | 3`
-    *   Tuple destructuring: `(a, b, c)`
-    *   Struct destructuring: `Point { x, y }`
-    *   TupleStruct patterns: `Point(x, y)`
-    *   @ bindings: `n @ 1..=5`
-    *   Match guards: `n if n > 0`
-*   **Tagged Union Support:** Option/Result-like enums can be simulated using structs with discriminant fields.
-
-**Memory Management Fix:**
-*   **Early Exit Cleanup:** Fixed critical memory leak where `break`, `continue`, and `return` statements would skip heap cleanup.
-*   **`emit_scope_cleanup()`:** New compiler function that emits `HEAP_FREE` for all heap variables when exiting scopes early.
-*   **`LoopContext.scope_depth`:** Loops now track their scope depth for proper cleanup on `break`/`continue`.
-
-**New Features:**
-*   **Struct Definitions in Functions:** Support for defining structs inside function bodies.
-*   **Tuple Structs:** Full support for tuple struct creation and field access.
-*   **Nested Pattern Matching:** Deep destructuring of nested tuples and structs.
-
-**Improvements:**
-*   600+ tests passing (up from 500+)
-*   6 new memory cleanup tests verifying early exit behavior
-*   45 match expression tests covering all pattern types
-
-### v0.1.5
-
-**Major Refactoring:**
-*   **Modular Compiler Architecture:** Compiler split into specialized modules (`expr.rs`, `stmt.rs`, `literal.rs`, `array.rs`, `control.rs`, `method.rs`, `cast.rs`, `emit.rs`) for better maintainability.
-*   **Proper Scope Management:** Implemented `Vec<BTreeMap<String, VarInfo>>` for nested scope support with correct variable shadowing.
-*   **Automatic Memory Cleanup:** `HEAP_FREE` is now emitted on scope exit for String/Vector variables, preventing memory leaks.
-
-**New Features:**
-*   **Variable Shadowing:** Inner scopes can now shadow outer variables correctly (e.g., `let x = 10; { let x = 20; }` works as expected).
-*   **VarType Enum:** Reliable type tracking for Integer, String, Vector, and Bool types.
-*   **Signed Division:** Added `IDIV` and `IMOD` opcodes for signed integer division/modulo.
-*   **Bit Counting Methods:** Support for `.count_ones()`, `.count_zeros()`, `.leading_zeros()`, `.trailing_zeros()`.
-
-**Improvements:**
-*   68 tests passing (up from 332)
-*   Cleaned up unused emit functions and redundant code
-*   Better type inference from expressions and type annotations
-
-### v0.1.4
-
-**New Features:**
-*   **Heap Memory Support:** Bump allocator with 256 dynamic registers for complex data structures.
-*   **String Operations:** Full string support with `len()`, `get()`, `push()`, `concat()`, `eq()`, `hash()`, `is_empty()`.
-*   **Vector Operations:** Array/vector support with `len()`, `get()`, `push()`, `pop()`, `set()`.
-*   **Type Casts:** Support for `as u8`, `as u16`, `as u32`, `as u64`, `as i8`, `as i16`, `as i32`, `as i64`.
-
-### v0.1.3
-
-**New Features:**
-*   **ValueCryptor (VMProtect-style):** Constants are now encrypted at compile-time with a chain of 3-7 cryptographic operations (ADD, SUB, XOR, ROL, ROR, NOT, NEG). The decryption chain is emitted as bytecode, preventing constants from appearing in plaintext.
-*   **Region-based Integrity Checking:** Bytecode is divided into 64-byte regions, each with a precomputed FNV-1a hash. Tampering is detected at load time with detailed region identification for Paranoid level.
-*   **Integrity Hash Verification:** All encrypted bytecode now includes a full integrity hash verified after decryption.
-
-**Protection Levels:**
-| Level | ValueCryptor | Full Hash | Region Hash |
-|-------|--------------|-----------|-------------|
-| debug | No | No | No |
-| standard | No | Yes | No |
-| paranoid | Yes | Yes | Yes |
-
-**Note on Runtime Integrity:**
-The current integrity checking protects against **static patching** (modifications to bytecode on disk). Runtime memory patching detection (continuous integrity checks during execution) is intentionally not included in this version to avoid performance overhead. This may be added as an optional feature in future releases for users who require protection against debugger-based runtime patching.
-
-**Improvements:**
-*   332 tests passing (up from ~160)
-*   Better compile-time hash computation using build-specific FNV constants
-*   Cleaner separation between compile-time and runtime integrity modules
-
-### v0.1.2
-
-**New Features:**
-*   **WASM/WebAssembly Support:** Full `no_std` compatibility for `wasm32-unknown-unknown` target
-*   **WASM Example:** Added `examples/04_wasm.rs` and `examples/wasm_test/` project with `wasm-pack` integration
-*   **Industry-Standard Obfuscation:** Added new substitution patterns to `substitution.rs`:
-    *   `AddSubstitution` - Multiple arithmetic identity transformations for ADD
-    *   `SubSubstitution` - Multiple arithmetic identity transformations for SUB
-    *   `MulSubstitution` - Multiplication obfuscation patterns
-    *   `XorSubstitution` - XOR identity transformations
-    *   `DeadCodeInsertion` - Deterministic dead code injection
-    *   `OpaquePredicate` - Always-true/always-false conditions
-    *   `ComparisonSubstitution` - Comparison obfuscation
-    *   `ControlFlowSubstitution` - Control flow helpers
-
-**Bug Fixes:**
-*   Fixed `std::hint::black_box` → `core::hint::black_box` in `build.rs` for `no_std` compatibility
-*   Fixed `SystemTime` usage with proper `#[cfg(feature = "std")]` guards in `state.rs` and `native.rs`
-*   Refactored `compiler.rs` to use centralized `Substitution` module instead of inline implementations
-
-**Improvements:**
-*   Deterministic dead code insertion using position-based entropy (no RNG dependency)
-*   Better separation of concerns between compiler and substitution modules
-
-### v0.1.1
-
-*   Initial public release
-*   Core VM engine with 60+ opcodes
-*   MBA (Mixed Boolean-Arithmetic) transformations
-*   Compile-time encryption with AES-256-GCM
-*   Polymorphic opcode shuffling
-
-## ⚠️ Disclaimer
-
-This project is for **educational and research purposes only**. It is designed to demonstrate concepts in software protection, obfuscation, and compiler theory.
-
-## 📄 License
+## 📄 许可证
 
 MIT
