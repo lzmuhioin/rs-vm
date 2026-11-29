@@ -23,9 +23,12 @@ mod array;
 mod control;
 mod method;
 mod cast;
+mod inject;
 #[cfg(test)]
 mod type_infer_tests;
 pub mod native_call;
+
+pub(crate) use inject::InjectLevel;
 
 pub use native_call::NativeCallCollector;
 
@@ -277,6 +280,10 @@ pub struct Compiler {
     pub(crate) stack_fault: Option<String>,
     /// 是否把栈失衡报成编译错误（`AEGIS_STKCHECK=1`，见 `compiler/stackcheck.rs`）。
     pub(crate) stack_check: bool,
+    /// 反分析注入档位（见 `compiler/inject.rs`）。
+    pub(crate) inject_level: InjectLevel,
+    /// 注入用的确定性随机源（build seed ^ 函数名哈希）。
+    pub(crate) inject_rng: u64,
 }
 
 impl Compiler {
@@ -340,6 +347,9 @@ impl Compiler {
             stack_reachable: true,
             stack_fault: None,
             stack_check: false,
+            // 默认不注入；由 `set_inject_level` 按保护档位打开（见 `compiler/inject.rs`）
+            inject_level: InjectLevel::None,
+            inject_rng: 0,
         }
     }
 
@@ -737,7 +747,12 @@ pub fn compile_function_paranoid(func: &ItemFn) -> Result<Vec<u8>, CompileError>
 
 /// Compile a function with configurable options
 pub fn compile_function_full(func: &ItemFn, mba_enabled: bool, substitution_enabled: bool) -> Result<Vec<u8>, CompileError> {
-    let (bytecode, _) = compile_function_with_natives(func, mba_enabled, substitution_enabled)?;
+    let (bytecode, _) = compile_function_with_natives(
+        func,
+        mba_enabled,
+        substitution_enabled,
+        InjectLevel::None,
+    )?;
     Ok(bytecode)
 }
 
@@ -751,12 +766,18 @@ pub struct CompileResult {
 }
 
 /// Compile a function with configurable options, returning native call info
-pub fn compile_function_with_natives(func: &ItemFn, mba_enabled: bool, substitution_enabled: bool) -> Result<(Vec<u8>, NativeCallCollector), CompileError> {
+pub fn compile_function_with_natives(
+    func: &ItemFn,
+    mba_enabled: bool,
+    substitution_enabled: bool,
+    inject: InjectLevel,
+) -> Result<(Vec<u8>, NativeCallCollector), CompileError> {
     compile_function_checked(
         func,
         mba_enabled,
         substitution_enabled,
         stack_check_from_env(),
+        inject,
     )
 }
 
@@ -774,6 +795,7 @@ pub(crate) fn compile_function_checked(
     mba_enabled: bool,
     substitution_enabled: bool,
     stack_check: bool,
+    inject: InjectLevel,
 ) -> Result<(Vec<u8>, NativeCallCollector), CompileError> {
     // AEGIS_DUMP=1 时记录逻辑指令流（含操作数），函数返回前打印。
     emit::trace_reset();
@@ -781,6 +803,7 @@ pub(crate) fn compile_function_checked(
     compiler.stack_check = stack_check;
     let func_name = func.sig.ident.to_string();
     compiler.seed_slot_permutation(&func_name);
+    compiler.set_inject_level(inject, &func_name);
 
     // Register function arguments
     for arg in &func.sig.inputs {
@@ -796,6 +819,8 @@ pub(crate) fn compile_function_checked(
     }
 
     // Compile function body
+    // 序言注入：参数提升之后、函数体之前（每个函数至少一条，见 `compiler/inject.rs`）
+    compiler.inject_prologue();
     compiler.compile_block(&func.block)?;
 
     // 调用约定：函数体编译完，栈上应当正好留 1 个返回值。

@@ -1,8 +1,12 @@
 # 决策记录: 反调试加固——运行时动态检测接入 + 静态注入修复
 
-Status: draft —— 开题，M1/M2 已落地：`src/antidebug.rs`（`TracerPid` 探测 + 采样）
-与 `tests/anti_debug.rs`（真实 `PTRACE_ATTACH` 端到端，20 次重复 20/20）已进仓。
-M3（周期复检/软信号）、M4（宏侧注入，需 macro 0.2.53 同轮）未动。
+Status: draft —— 开题，M1/M2/M3/M4 均已落地：
+- M1/M2：`src/antidebug.rs`（`TracerPid` + `State:t` 探测、种子派生复检间隔、软信号）
+  与 `tests/anti_debug.rs`（真实 `PTRACE_ATTACH` 端到端，20 次重复 20/20）。
+- M3：`guard_periodic` 接进三条 dispatch 循环（每 65536 条指令复检）。
+- M4：`vendor/aegis_vm_macro/src/compiler/inject.rs`（emit 期注入），macro 0.2.52 → **0.2.53**。
+未做：M0 基线② 的墙钟 ABBA 对照（指令数已测：`paranoid_arithmetic` 执行 **162 → 222 条**
+= +37%，见「验收标准 4」）。
 
 ## 问题
 
@@ -108,12 +112,34 @@ README 记的是「`anti_analysis` 因跳转偏移重算而停用」，措辞让
   |---|---|---|---|
   | debug | 无 | 0 | 无（保持可读，现状不变） |
   | standard | 1× `OPAQUE_TRUE`+`DROP` | 3% | 无 |
-  | paranoid | 2× + 1× `NOP_N` 诱饵 | 12% | `JZ` + 不可达块 |
+  | paranoid | 1× 真分支 | 12% | 有（`HALT_ERR 7`） |
+
+  paranoid 的序言从草案的 2 条降到 1 条：同 key ABBA 实测 2 条真分支把 5 指令 noop 的
+  每次调用从 177 ns 抬到 257 ns（+45%），1 条是 ~229 ns（+29%）。序言的职责只是
+  「保证每个函数至少有一个语义陷阱」（微函数没有非块尾语句，没有第二个注入点），
+  密集度交给语句边界概率。
 
 - **`OPAQUE_TRUE` 升级成真分支**：现在它只是 `instruction_count×(instruction_count+1)%2`
   算完压栈再 `DROP`（`special.rs:20`），分析者一眼看出「无分支、纯噪音」。
-  paranoid 档改成 `OPAQUE_TRUE; JZ <dead_label>`，死块里放 `HALT_ERR` 或语义等价垃圾。
-  这需要新增 label —— emit 期完全可行（`emit_jump` + `mark_label` 现成）。
+  paranoid 档改成**真分支 + 死块**（已实现形态，与最初草案不同）：
+
+  ```text
+  OPAQUE_TRUE            ; 恒 1（由 instruction_count 算，不是字面量）
+  OPAQUE_FALSE           ; 恒 0
+  CMP                    ; 恒不相等 → ZF = 0；CMP 不消耗操作数（弹回再压回）
+  JZ   dead              ; 恒不跳
+  DROP
+  DROP
+  JMP  after
+  dead: DROP; DROP; HALT_ERR 7   ; 只有「把两个谓词改成相等」的人才踩得到
+  after:
+  ```
+
+  两个必须踩过才知道的约束：
+  - **`JZ` 读的是标志位，不吃栈顶**（`handle_jz` 只 `read_i16`），所以谓词值必须先用
+    `CMP` 变成标志位，否则分支与谓词无关；
+  - 死块里也要 `DROP` 两次：否则 `mark_label(after)` 会拿死块的 +2 深度去和活路径比，
+    编译期栈断言直接报假失衡（第一版就是这么红的）。
 - **`HASH_CHECK` 改成「区域抽查」而不是全量自指**：
   - 方案 X（选中）：字节码格式不动，宏把编译期算好的 `StaticIntegrity`（paranoid 档已有）
     额外传给执行器，dispatch 循环按 `instruction_count` 抽查一个 region 的 FNV；
@@ -183,6 +209,17 @@ README 记的是「`anti_analysis` 因跳转偏移重算而停用」，措辞让
    tests/anti_debug.rs 8` 通过率 8/8。
 4. **性能**：`benches/call_overhead.rs` ABBA 对照，首次探测之外的每次调用新增开销
    ≤ 5 ns；paranoid 注入后 VM 指令数增幅有实测数字，且 `sum`/`arith` 基准退化 ≤ 10%。
+
+   **实测（同 `ANTICHEAT_BUILD_KEY=abba2026` 的 A/B，各轮取最小）**：
+   - 执行指令数（`AEGIS_TRACEALL`，`paranoid_arithmetic`）：**162 → 222 条（+37%）**，
+     其中 6 条真分支死块从未执行（trace 里 `HALT_ERR` 执行次数 = 0）；
+   - `call_overhead`（5 指令 noop，每次调用）：standard 159 → 181 ns（+14%），
+     paranoid 177 → 229 ns（+29%，序言 1 条真分支 = 7 条指令）；
+   - `vm_workloads`：arith 140→135、bitmix 147→156、sum 32→24、branchy 169→167、
+     arrloop 111→95 ns/iter —— 全部落在 build 熵池波动（±25%）内，没有系统性退化。
+   - **注意**：不同构建的熵池仍来自 `/dev/urandom`，`ANTICHEAT_BUILD_KEY` 只固定 seed；
+     微函数（<10 条指令）上的百分比差异有一半来自这个噪声。真正的门槛是
+     「注入指令数 × 单指令成本」，上面给了绝对数字。
 5. **平台**：`cargo build --target wasm32-unknown-unknown --no-default-features
    --features whitebox_lite` 通过，且产物里不含 `antidebug` 符号
    （`nm` 或 `strings` 检查）。

@@ -173,7 +173,14 @@ pub fn vm_protect(attr: TokenStream, item: TokenStream) -> TokenStream {
     // Use instruction substitution for Standard and Paranoid levels
     let use_mba = protection_level == ProtectionLevel::Paranoid;
     let use_substitution = protection_level != ProtectionLevel::Debug;
-    let compile_result = compiler::compile_function_with_natives(&input, use_mba, use_substitution);
+    // 反分析注入：debug 档保持可读（零注入），standard/paranoid 见 compiler/inject.rs
+    let inject = match protection_level {
+        ProtectionLevel::Debug => compiler::InjectLevel::None,
+        ProtectionLevel::Standard => compiler::InjectLevel::Standard,
+        ProtectionLevel::Paranoid => compiler::InjectLevel::Paranoid,
+    };
+    let compile_result =
+        compiler::compile_function_with_natives(&input, use_mba, use_substitution, inject);
 
     let (raw_bytecode, native_collector) = match compile_result {
         Ok(result) => result,

@@ -267,7 +267,7 @@ mod tests {
     /// 打开断言编译一段源码，返回编译结果。
     fn compile_checked(src: proc_macro2::TokenStream) -> Result<Vec<u8>, CompileError> {
         let func: syn::ItemFn = syn::parse2(src).expect("测试源码应能解析成函数");
-        crate::compiler::compile_function_checked(&func, false, false, true).map(|(code, _)| code)
+        crate::compiler::compile_function_checked(&func, false, false, true, crate::compiler::InjectLevel::None).map(|(code, _)| code)
     }
 
     /// 机制自检：循环回边的深度比落点深 1，必须记下一条带标签名与期望/实际深度的失衡。

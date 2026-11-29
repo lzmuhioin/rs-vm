@@ -279,6 +279,8 @@ impl Compiler {
         self.push_scope();
 
         for stmt in &block.stmts {
+            // 语句边界注入（自配平，见 `compiler/inject.rs`）
+            self.inject_stmt_probe();
             match stmt {
                 // Handle struct definitions (compile-time only, no bytecode)
                 syn::Stmt::Item(Item::Struct(item_struct)) => {
@@ -330,6 +332,8 @@ impl Compiler {
 
         // Process all statements except the last
         for stmt in stmts.iter().take(len.saturating_sub(1)) {
+            // 语句边界注入（自配平，见 `compiler/inject.rs`）
+            self.inject_stmt_probe();
             match stmt {
                 // Handle struct definitions (compile-time only, no bytecode)
                 syn::Stmt::Item(Item::Struct(item_struct)) => {

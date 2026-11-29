@@ -12,7 +12,7 @@
 [package]
 edition = "2021"
 name = "aegis_vm_macro"
-version = "0.2.52"
+version = "0.2.53"
 build = false
 autolib = false
 autobins = false

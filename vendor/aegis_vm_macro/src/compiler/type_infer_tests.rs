@@ -14,7 +14,7 @@ mod tests {
     /// 编译一段源码（带栈平衡断言），返回字节码或编译错误。
     fn compile_checked(src: proc_macro2::TokenStream) -> Result<Vec<u8>, CompileError> {
         let func: syn::ItemFn = syn::parse2(src).expect("测试源码应能解析成函数");
-        crate::compiler::compile_function_checked(&func, false, false, true).map(|(code, _)| code)
+        crate::compiler::compile_function_checked(&func, false, false, true, crate::compiler::InjectLevel::None).map(|(code, _)| code)
     }
 
     fn message(err: CompileError) -> String {

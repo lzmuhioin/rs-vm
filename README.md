@@ -219,6 +219,7 @@ CMP/branch 特征；处理函数散落在二进制各处；opcode 映射藏在�
 | **边界算术改 `checked_add`**（`c263343`） | 堵掉字节码可触发的宿主 panic |
 | **字符串解密结果接缓存**（`44d14b5`） | 修掉按调用次数线性泄漏 |
 | **i64 右移改成真正的算术移位**（`970d03b`） | 新增 `SAR` / `SAR_REG_IMM` |
+| **emit 期反分析注入**（fork 新增） | standard 档：每函数序言 1 条不透明谓词 + 3% 语句抽稀；paranoid 档：序言 1 条 + 12%，且用**真分支 + 死块**（`OPAQUE_TRUE`/`OPAQUE_FALSE` 恒不相等 → `JZ` 恒不跳；谁让它们相等就落进 `HALT_ERR 7` = `IntegrityFailed`）。注入点在 emit 期，跳转偏移由 `apply_fixups` 统一算，不需要 post-pass 偏移重映射；决议 `2026-11-29-anti-debug-hardening.md` |
 
 ### 二、性能（相对本 fork 自身基线，均为同构建 A/B 实测）
 
