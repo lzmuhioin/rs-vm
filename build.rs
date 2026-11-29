@@ -11,7 +11,7 @@
 use std::env;
 use std::fs;
 use std::fs::File;
-use std::io::{Write, BufWriter};
+use std::io::{self, Write, BufWriter};
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -219,7 +219,14 @@ fn main() {
 
     // CRITICAL: Write opcode table to shared file for vm-macro to read
     // This ensures Single Source of Truth - macro reads the same table build.rs generated
-    write_shared_opcode_table(&opcode_table);
+    write_shared_opcode_table(&opcode_table)
+        .expect("写入 .anticheat_opcode_table 失败（vm-macro 编译期依赖它）");
+
+    // 寄存器操作数编码表：同样写共享文件 + 进 build_config（运行时解码用）
+    let reg_table = generate_reg_table(&build_seed);
+    write_reg_table(&mut f, &reg_table);
+    write_shared_table(".anticheat_reg_table", &reg_table)
+        .expect("写入 .anticheat_reg_table 失败（vm-macro 编译期依赖它）");
 
     // Generate randomized MAGIC bytes for bytecode header
     let magic_bytes = generate_magic_bytes(&build_seed);
@@ -385,23 +392,31 @@ fn write_shared_seed(seed: &[u8; 32]) {
 
 /// Write opcode encode table to shared location for vm-macro to read
 /// This ensures macro and runtime use EXACTLY the same opcode mapping
-fn write_shared_opcode_table(table: &OpcodeTable) {
-    if let Ok(out_dir) = env::var("OUT_DIR") {
-        let target_dir = Path::new(&out_dir)
-            .ancestors()
-            .find(|p| p.file_name().is_some_and(|n| n == "target"));
-
-        if let Some(target) = target_dir {
-            let table_file = target.join(".anticheat_opcode_table");
-            if let Ok(f) = File::create(&table_file) {
-                let mut f = BufWriter::new(f);
-                // Write encode table as hex (256 bytes)
-                for byte in &table.encode {
-                    let _ = write!(f, "{:02x}", byte);
-                }
-            }
-        }
+fn write_shared_table(file_name: &str, bytes: &[u8; 256]) -> io::Result<()> {
+    let out_dir = env::var("OUT_DIR")
+        .map_err(|err| io::Error::new(io::ErrorKind::NotFound, format!("OUT_DIR 未设置: {err}")))?;
+    let target_dir = Path::new(&out_dir)
+        .ancestors()
+        .find(|p| p.file_name().is_some_and(|n| n == "target"))
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::NotFound,
+                format!("在 {out_dir} 的祖先目录里找不到名为 target 的构建目录"),
+            )
+        })?;
+    let table_file = target_dir.join(file_name);
+    let mut f = BufWriter::new(File::create(&table_file)?);
+    for byte in bytes {
+        write!(f, "{:02x}", byte)?;
     }
+    f.flush()?;
+    Ok(())
+}
+
+/// Write opcode encode table to shared location for vm-macro to read
+/// This ensures macro and runtime use EXACTLY the same opcode mapping
+fn write_shared_opcode_table(table: &OpcodeTable) -> io::Result<()> {
+    write_shared_table(".anticheat_opcode_table", &table.encode)
 }
 
 /// Write build history to file for debugging/inspection
@@ -822,6 +837,53 @@ const DUPLICATED_OPCODES: &[u8] = &[
 /// Handler Duplication: Critical opcodes (ADD, SUB, XOR, CMP) get multiple
 /// shuffled values that all decode to the same base opcode. This confuses
 /// reverse engineers who see different opcodes doing the same thing.
+fn generate_reg_table(seed: &[u8; 32]) -> [u8; 256] {
+    // 独立域串：与 opcode/寄存器其它用途的表分开，避免同一 seed 派生出相关性
+    let key = hmac_sha256(seed, b"reg-operand-encode-v1");
+    let mut rng = BuildRng::new(&key);
+
+    let mut table = [0u8; 256];
+    for (i, v) in table.iter_mut().enumerate() {
+        *v = i as u8;
+    }
+    // Fisher-Yates：与 opcode 表同一 PRNG，确定性由 seed 唯一决定
+    for i in (1..256).rev() {
+        let j = (rng.next_u64() as usize) % (i + 1);
+        table.swap(i, j);
+    }
+    table
+}
+
+/// 把寄存器表写进 build_config.rs（运行时用 decode，测试用 encode 校验双射）
+fn write_reg_table(f: &mut BufWriter<File>, encode: &[u8; 256]) {
+    writeln!(f, "/// Register operand encoding table (slot -> byte in bytecode)").unwrap();
+    writeln!(f, "/// Written by vm-macro at compile time, decoded by every register handler").unwrap();
+    write!(f, "pub static REG_ENCODE: [u8; 256] = [").unwrap();
+    for (i, &val) in encode.iter().enumerate() {
+        if i % 16 == 0 {
+            write!(f, "\n    ").unwrap();
+        }
+        write!(f, "0x{:02x}, ", val).unwrap();
+    }
+    writeln!(f, "\n];").unwrap();
+    writeln!(f).unwrap();
+
+    let mut decode = [0u8; 256];
+    for (slot, &byte) in encode.iter().enumerate() {
+        decode[byte as usize] = slot as u8;
+    }
+    writeln!(f, "/// Register operand decoding table (byte in bytecode -> slot)").unwrap();
+    write!(f, "pub static REG_DECODE: [u8; 256] = [").unwrap();
+    for (i, &val) in decode.iter().enumerate() {
+        if i % 16 == 0 {
+            write!(f, "\n    ").unwrap();
+        }
+        write!(f, "0x{:02x}, ", val).unwrap();
+    }
+    writeln!(f, "\n];").unwrap();
+    writeln!(f).unwrap();
+}
+
 fn generate_opcode_table(seed: &[u8; 32]) -> OpcodeTable {
     // Derive shuffle key from seed
     let shuffle_key = hmac_sha256(seed, b"opcode-shuffle-v1");

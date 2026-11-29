@@ -355,9 +355,9 @@ impl OpcodeTable {
     }
 }
 
-/// Read opcode table from shared file written by build.rs
+/// Read a 256-byte table from the shared file written by build.rs
 /// This is the Single Source of Truth - we read what build.rs generated
-fn read_shared_opcode_table() -> Option<[u8; 256]> {
+fn read_shared_table(file_name: &str) -> Option<[u8; 256]> {
     use std::fs;
     use std::path::PathBuf;
 
@@ -365,7 +365,7 @@ fn read_shared_opcode_table() -> Option<[u8; 256]> {
 
     // Try CARGO_TARGET_DIR if set (highest priority)
     if let Ok(target_dir) = std::env::var("CARGO_TARGET_DIR") {
-        all_candidates.push(PathBuf::from(&target_dir).join(".anticheat_opcode_table"));
+        all_candidates.push(PathBuf::from(&target_dir).join(file_name));
     }
 
     // Try OUT_DIR based path (works during build)
@@ -373,7 +373,7 @@ fn read_shared_opcode_table() -> Option<[u8; 256]> {
         let path = PathBuf::from(&out_dir);
         for ancestor in path.ancestors() {
             if ancestor.file_name().is_some_and(|n| n == "target") {
-                all_candidates.push(ancestor.join(".anticheat_opcode_table"));
+                all_candidates.push(ancestor.join(file_name));
                 break;
             }
         }
@@ -383,7 +383,7 @@ fn read_shared_opcode_table() -> Option<[u8; 256]> {
     if let Ok(manifest_dir) = std::env::var("CARGO_MANIFEST_DIR") {
         let path = PathBuf::from(&manifest_dir);
         for ancestor in path.ancestors() {
-            let target_path = ancestor.join("target/.anticheat_opcode_table");
+            let target_path = ancestor.join("target").join(file_name);
             if target_path.exists() {
                 all_candidates.push(target_path);
                 break;
@@ -393,11 +393,11 @@ fn read_shared_opcode_table() -> Option<[u8; 256]> {
 
     // Common relative paths as fallback
     all_candidates.extend([
-        PathBuf::from("target/.anticheat_opcode_table"),
-        PathBuf::from("../target/.anticheat_opcode_table"),
-        PathBuf::from("../../target/.anticheat_opcode_table"),
-        PathBuf::from("../../../target/.anticheat_opcode_table"),
-        PathBuf::from("../../../../target/.anticheat_opcode_table"),
+        PathBuf::from("target").join(file_name),
+        PathBuf::from("../target").join(file_name),
+        PathBuf::from("../../target").join(file_name),
+        PathBuf::from("../../../target").join(file_name),
+        PathBuf::from("../../../../target").join(file_name),
     ]);
 
     for path in all_candidates {
@@ -413,6 +413,32 @@ fn read_shared_opcode_table() -> Option<[u8; 256]> {
     }
 
     None
+}
+
+fn read_shared_opcode_table() -> Option<[u8; 256]> {
+    read_shared_table(".anticheat_opcode_table")
+}
+
+/// 寄存器操作数编码表（build.rs 写共享文件，宏只读同一份）
+///
+/// 找不到时**直接 panic**，不回退到恒等映射：静默回退等于悄悄关掉这层保护，
+/// 而且运行时的解码表来自 build_config（也是 build.rs 写的），两者必然对不上。
+/// 早失败比「所有寄存器错位」好定位。
+pub fn get_reg_table() -> &'static [u8; 256] {
+    static TABLE: std::sync::OnceLock<[u8; 256]> = std::sync::OnceLock::new();
+    TABLE.get_or_init(|| {
+        read_shared_table(".anticheat_reg_table").unwrap_or_else(|| {
+            panic!(
+                "vm-macro: 找不到 .anticheat_reg_table。寄存器操作数编码依赖 build.rs 生成的这张表，\
+                 缺了就会退化成明文槽号。请确认 build.rs 正常执行（不要跳过构建脚本）。"
+            )
+        })
+    })
+}
+
+/// 编码一个寄存器操作数：`slot` -> 写进字节码的字节
+pub fn encode_reg(slot: u8) -> u8 {
+    get_reg_table()[slot as usize]
 }
 
 /// Get the opcode table for current build

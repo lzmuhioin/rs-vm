@@ -170,7 +170,7 @@ pub fn handle_imod(state: &mut VmState) -> VmResult<()> {
 /// Encoding: `INC_REG <reg:u8>`. Increments the register in place and sets the zero
 /// flag from the result, matching `INC`'s flag behaviour (ZF only).
 pub fn handle_inc_reg(state: &mut VmState) -> VmResult<()> {
-    let idx = state.read_u8()?;
+    let idx = state.read_reg()?;
     let value = state.get_reg(idx)?.wrapping_add(1);
     state.set_reg(idx, value)?;
     state.set_zero_flag(value);
@@ -179,7 +179,7 @@ pub fn handle_inc_reg(state: &mut VmState) -> VmResult<()> {
 
 /// ADD_REG_IMM: `r = r + imm` (fused, ZF only).
 pub fn handle_add_reg_imm(state: &mut VmState) -> VmResult<()> {
-    let idx = state.read_u8()?;
+    let idx = state.read_reg()?;
     let imm = state.read_u32()? as u64;
     let result = state.get_reg(idx)?.wrapping_add(imm);
     state.set_reg(idx, result)?;
@@ -189,9 +189,9 @@ pub fn handle_add_reg_imm(state: &mut VmState) -> VmResult<()> {
 
 /// ADD_REG_REG: `dst = a + b` (fused, ZF only).
 pub fn handle_add_reg_reg(state: &mut VmState) -> VmResult<()> {
-    let dst = state.read_u8()?;
-    let a = state.read_u8()?;
-    let b = state.read_u8()?;
+    let dst = state.read_reg()?;
+    let a = state.read_reg()?;
+    let b = state.read_reg()?;
     let result = state.get_reg(a)?.wrapping_add(state.get_reg(b)?);
     state.set_reg(dst, result)?;
     state.set_zero_flag(result);
@@ -200,9 +200,9 @@ pub fn handle_add_reg_reg(state: &mut VmState) -> VmResult<()> {
 
 /// XOR_REG_REG: `dst = a ^ b` (fused, ZF only).
 pub fn handle_xor_reg_reg(state: &mut VmState) -> VmResult<()> {
-    let dst = state.read_u8()?;
-    let a = state.read_u8()?;
-    let b = state.read_u8()?;
+    let dst = state.read_reg()?;
+    let a = state.read_reg()?;
+    let b = state.read_reg()?;
     let result = state.get_reg(a)? ^ state.get_reg(b)?;
     state.set_reg(dst, result)?;
     state.set_zero_flag(result);
@@ -211,9 +211,9 @@ pub fn handle_xor_reg_reg(state: &mut VmState) -> VmResult<()> {
 
 /// AND_REG_REG: `dst = a & b` (fused, ZF only).
 pub fn handle_and_reg_reg(state: &mut VmState) -> VmResult<()> {
-    let dst = state.read_u8()?;
-    let a = state.read_u8()?;
-    let b = state.read_u8()?;
+    let dst = state.read_reg()?;
+    let a = state.read_reg()?;
+    let b = state.read_reg()?;
     let result = state.get_reg(a)? & state.get_reg(b)?;
     state.set_reg(dst, result)?;
     state.set_zero_flag(result);
@@ -222,7 +222,7 @@ pub fn handle_and_reg_reg(state: &mut VmState) -> VmResult<()> {
 
 /// AND_REG_IMM: `r = r & imm` (fused, ZF only).
 pub fn handle_and_reg_imm(state: &mut VmState) -> VmResult<()> {
-    let idx = state.read_u8()?;
+    let idx = state.read_reg()?;
     let imm = state.read_u32()? as u64;
     let result = state.get_reg(idx)? & imm;
     state.set_reg(idx, result)?;
@@ -232,7 +232,7 @@ pub fn handle_and_reg_imm(state: &mut VmState) -> VmResult<()> {
 
 /// XOR_REG_IMM: `r = r ^ imm` (fused, ZF only).
 pub fn handle_xor_reg_imm(state: &mut VmState) -> VmResult<()> {
-    let idx = state.read_u8()?;
+    let idx = state.read_reg()?;
     let imm = state.read_u32()? as u64;
     let result = state.get_reg(idx)? ^ imm;
     state.set_reg(idx, result)?;
@@ -242,7 +242,7 @@ pub fn handle_xor_reg_imm(state: &mut VmState) -> VmResult<()> {
 
 /// SHR_REG_IMM: `r = r >> imm` (fused, ZF only).
 pub fn handle_shr_reg_imm(state: &mut VmState) -> VmResult<()> {
-    let idx = state.read_u8()?;
+    let idx = state.read_reg()?;
     let imm = state.read_u32()?;
     let result = state.get_reg(idx)?.wrapping_shr(imm);
     state.set_reg(idx, result)?;
@@ -252,7 +252,7 @@ pub fn handle_shr_reg_imm(state: &mut VmState) -> VmResult<()> {
 
 /// SAR_REG_IMM: `r = r >> imm`（算术右移，fused, ZF only）
 pub fn handle_sar_reg_imm(state: &mut VmState) -> VmResult<()> {
-    let idx = state.read_u8()?;
+    let idx = state.read_reg()?;
     let imm = state.read_u32()?;
     let result = (state.get_reg(idx)? as i64).wrapping_shr(imm) as u64;
     state.set_reg(idx, result)?;
@@ -262,7 +262,7 @@ pub fn handle_sar_reg_imm(state: &mut VmState) -> VmResult<()> {
 
 /// MUL_REG_IMM: `r = r * imm` (fused, ZF only).
 pub fn handle_mul_reg_imm(state: &mut VmState) -> VmResult<()> {
-    let idx = state.read_u8()?;
+    let idx = state.read_reg()?;
     let imm = state.read_u32()? as u64;
     let result = state.get_reg(idx)?.wrapping_mul(imm);
     state.set_reg(idx, result)?;
@@ -272,9 +272,9 @@ pub fn handle_mul_reg_imm(state: &mut VmState) -> VmResult<()> {
 
 /// MUL_REG_REG: `dst = a * b` (fused, ZF only).
 pub fn handle_mul_reg_reg(state: &mut VmState) -> VmResult<()> {
-    let dst = state.read_u8()?;
-    let a = state.read_u8()?;
-    let b = state.read_u8()?;
+    let dst = state.read_reg()?;
+    let a = state.read_reg()?;
+    let b = state.read_reg()?;
     let result = state.get_reg(a)?.wrapping_mul(state.get_reg(b)?);
     state.set_reg(dst, result)?;
     state.set_zero_flag(result);

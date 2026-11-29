@@ -138,8 +138,8 @@ pub fn handle_ret(state: &mut VmState) -> VmResult<()> {
 /// Equivalent to `PUSH_REG a; PUSH_REG b; CMP; DROP; DROP; JGE offset`:
 /// sets the same flags, leaves the stack untouched, then branches if `a >= b` (signed).
 pub fn handle_cmp_reg_reg_jge(state: &mut VmState) -> VmResult<()> {
-    let a_idx = state.read_u8()?;
-    let b_idx = state.read_u8()?;
+    let a_idx = state.read_reg()?;
+    let b_idx = state.read_reg()?;
     let offset = state.read_i16()?;
 
     let a = state.get_reg(a_idx)?;
@@ -160,8 +160,8 @@ pub fn handle_cmp_reg_reg_jge(state: &mut VmState) -> VmResult<()> {
 /// Sets the same flags as `CMP a, b` and branches when `cond` holds:
 /// 0=eq, 1=ne, 2=gt, 3=lt, 4=ge, 5=le (signed).
 pub fn handle_cmp_reg_reg_jcc(state: &mut VmState) -> VmResult<()> {
-    let a_idx = state.read_u8()?;
-    let b_idx = state.read_u8()?;
+    let a_idx = state.read_reg()?;
+    let b_idx = state.read_reg()?;
     let cond = state.read_u8()?;
     let offset = state.read_i16()?;
 

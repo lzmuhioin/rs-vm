@@ -476,8 +476,8 @@ impl Compiler {
     pub(crate) fn emit_cmp_reg_reg_jge(&mut self, a: u8, b: u8, label: &str) {
         self.stack_expect_at(label);
         self.emit_op(control::CMP_REG_REG_JGE);
-        self.emit(a);
-        self.emit(b);
+        self.emit_reg(a);
+        self.emit_reg(b);
         let fixup_pos = self.pos();
         self.emit_u16(0); // Placeholder
         self.fixups.push((fixup_pos, label.to_string()));
@@ -487,8 +487,8 @@ impl Compiler {
     pub(crate) fn emit_cmp_reg_reg_jcc(&mut self, a: u8, b: u8, cond: u8, label: &str) {
         self.stack_expect_at(label);
         self.emit_op(control::CMP_REG_REG_JCC);
-        self.emit(a);
-        self.emit(b);
+        self.emit_reg(a);
+        self.emit_reg(b);
         self.emit(cond);
         let fixup_pos = self.pos();
         self.emit_u16(0); // Placeholder
@@ -508,7 +508,7 @@ impl Compiler {
         }
         note_fused_plain();
         self.emit_op(control::INC_REG);
-        self.emit(reg);
+        self.emit_reg(reg);
     }
 
     /// Deterministic check for opaque predicate injection
@@ -749,6 +749,26 @@ impl Compiler {
         }
     }
 
+    /// 写一个寄存器操作数（编码后的字节）
+    ///
+    /// 所有写出寄存器的地方都必须走这里。直接写槽号会让那一处退化成明文，
+    /// 而运行时照常按解码表去读——结果是静默错值，不是编译错误。
+    fn emit_reg(&mut self, reg: u8) {
+        let encoded = crate::crypto::encode_reg(reg);
+        self.emit(encoded);
+    }
+
+    /// NATIVE_READ_REG 的 u16 偏移量：逐字节套同一张置换表
+    ///
+    /// 参数偏移是 0,8,16… 这种强结构，单纯异或能被一组已知明文（形参从 0 开始）
+    /// 直接解出；逐字节置换给的是「哪个编码值对应第几个形参」的成对关系，
+    /// 攻击者只知道集合、不知道对应。
+    fn emit_encoded_offset(&mut self, offset: u16) {
+        for byte in offset.to_le_bytes() {
+            self.emit_reg(byte);
+        }
+    }
+
     /// Paranoid 档是否把算术融合形态回退成栈式
     ///
     /// 单点开关：回退策略、A/B 实测、以及「将来某条指令找到廉价替身就放宽」都只改这里。
@@ -896,7 +916,7 @@ impl Compiler {
             eprintln!("STK PUSH {} {:?}", reg, std::panic::Location::caller());
         }
         self.emit_op(stack::PUSH_REG);
-        self.emit(reg);
+        self.emit_reg(reg);
     }
 
     /// Emit POP_REG instruction
@@ -908,7 +928,7 @@ impl Compiler {
             eprintln!("STK POP {} {:?}", reg, std::panic::Location::caller());
         }
         self.emit_op(stack::POP_REG);
-        self.emit(reg);
+        self.emit_reg(reg);
     }
 
     // =========================================================================
@@ -1046,8 +1066,8 @@ impl Compiler {
     /// NATIVE_READ_REG <reg:u8> <offset:u16>
     pub(crate) fn emit_native_read_reg(&mut self, reg: u8, offset: u16) {
         self.emit_op(control::NATIVE_READ_REG);
-        self.emit(reg);
-        self.emit_u16(offset);
+        self.emit_reg(reg);
+        self.emit_encoded_offset(offset);
     }
 
     pub(crate) fn emit_native_read(&mut self, offset: u16) {
@@ -1080,14 +1100,14 @@ impl Compiler {
     /// MOV_REG dst, src
     pub(crate) fn emit_mov_reg(&mut self, dst: u8, src: u8) {
         self.emit_op(register::MOV_REG);
-        self.emit(dst);
-        self.emit(src);
+        self.emit_reg(dst);
+        self.emit_reg(src);
     }
 
     /// MOV_IMM dst, value:u64
     pub(crate) fn emit_mov_imm(&mut self, dst: u8, value: u64) {
         self.emit_op(register::MOV_IMM);
-        self.emit(dst);
+        self.emit_reg(dst);
         trace_operand(&value.to_le_bytes());
         self.bytecode.extend_from_slice(&value.to_le_bytes());
     }
@@ -1101,7 +1121,7 @@ impl Compiler {
         }
         note_fused_plain();
         self.emit_op(control::ADD_REG_IMM);
-        self.emit(dst);
+        self.emit_reg(dst);
         trace_operand(&imm.to_le_bytes());
         self.bytecode.extend_from_slice(&imm.to_le_bytes());
     }
@@ -1114,9 +1134,9 @@ impl Compiler {
         }
         note_fused_plain();
         self.emit_op(control::ADD_REG_REG);
-        self.emit(dst);
-        self.emit(a);
-        self.emit(b);
+        self.emit_reg(dst);
+        self.emit_reg(a);
+        self.emit_reg(b);
     }
 
     /// MUL_REG_IMM dst, imm:u32
@@ -1128,7 +1148,7 @@ impl Compiler {
         }
         note_fused_plain();
         self.emit_op(control::MUL_REG_IMM);
-        self.emit(dst);
+        self.emit_reg(dst);
         trace_operand(&imm.to_le_bytes());
         self.bytecode.extend_from_slice(&imm.to_le_bytes());
     }
@@ -1141,9 +1161,9 @@ impl Compiler {
         }
         note_fused_plain();
         self.emit_op(control::MUL_REG_REG);
-        self.emit(dst);
-        self.emit(a);
-        self.emit(b);
+        self.emit_reg(dst);
+        self.emit_reg(a);
+        self.emit_reg(b);
     }
 
     pub(crate) fn emit_xor_reg_reg(&mut self, dst: u8, a: u8, b: u8) {
@@ -1153,9 +1173,9 @@ impl Compiler {
         }
         note_fused_plain();
         self.emit_op(control::XOR_REG_REG);
-        self.emit(dst);
-        self.emit(a);
-        self.emit(b);
+        self.emit_reg(dst);
+        self.emit_reg(a);
+        self.emit_reg(b);
     }
 
     pub(crate) fn emit_and_reg_reg(&mut self, dst: u8, a: u8, b: u8) {
@@ -1165,9 +1185,9 @@ impl Compiler {
         }
         note_fused_plain();
         self.emit_op(control::AND_REG_REG);
-        self.emit(dst);
-        self.emit(a);
-        self.emit(b);
+        self.emit_reg(dst);
+        self.emit_reg(a);
+        self.emit_reg(b);
     }
 
     pub(crate) fn emit_and_reg_imm(&mut self, reg: u8, imm: u32) {
@@ -1177,7 +1197,7 @@ impl Compiler {
         }
         note_fused_plain();
         self.emit_op(control::AND_REG_IMM);
-        self.emit(reg);
+        self.emit_reg(reg);
         for b in imm.to_le_bytes() {
             self.emit(b);
         }
@@ -1190,7 +1210,7 @@ impl Compiler {
         }
         note_fused_plain();
         self.emit_op(control::XOR_REG_IMM);
-        self.emit(reg);
+        self.emit_reg(reg);
         for b in imm.to_le_bytes() {
             self.emit(b);
         }
@@ -1210,7 +1230,7 @@ impl Compiler {
         }
         note_fused_plain();
         self.emit_op(control::SHR_REG_IMM);
-        self.emit(reg);
+        self.emit_reg(reg);
         for b in imm.to_le_bytes() {
             self.emit(b);
         }
@@ -1225,7 +1245,7 @@ impl Compiler {
         }
         note_fused_plain();
         self.emit_op(control::SAR_REG_IMM);
-        self.emit(reg);
+        self.emit_reg(reg);
         for b in imm.to_le_bytes() {
             self.emit(b);
         }

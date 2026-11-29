@@ -31,14 +31,14 @@ pub fn handle_push_imm32(state: &mut VmState) -> VmResult<()> {
 
 /// PUSH_REG: Push register value to stack
 pub fn handle_push_reg(state: &mut VmState) -> VmResult<()> {
-    let reg_idx = state.read_u8()?;
+    let reg_idx = state.read_reg()?;
     let value = state.get_reg(reg_idx)?;
     state.push(value)
 }
 
 /// POP_REG: Pop stack to register
 pub fn handle_pop_reg(state: &mut VmState) -> VmResult<()> {
-    let reg_idx = state.read_u8()?;
+    let reg_idx = state.read_reg()?;
     let value = state.pop()?;
     state.set_reg(reg_idx, value)
 }

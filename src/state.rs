@@ -294,6 +294,10 @@ impl<'a> VmState<'a> {
             self.start_time_ns = SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .map(|d| d.as_nanos() as u64)
+                // 0 是哨兵：`handle_timing_check` 把 0 视为「尚未初始化」。
+                // 系统时钟早于 1970 时只能取到错误，此时 timing check 不生效——
+                // 这是已知局限（能改系统时钟的攻击者本就能绕过任何时钟检查），
+                // 不是可以静默吞掉的 IO 错误。
                 .unwrap_or(0);
             self.last_timing_ns = self.start_time_ns;
         }
@@ -313,6 +317,7 @@ impl<'a> VmState<'a> {
             SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .map(|d| d.as_nanos() as u64)
+                // 同 `init_timing`：0 = 时钟不可用的哨兵值。
                 .unwrap_or(0)
         }
         #[cfg(any(not(feature = "std"), feature = "vm_debug"))]
@@ -970,6 +975,23 @@ impl<'a> VmState<'a> {
         let val = i16::from_le_bytes([self.code[self.ip], self.code[self.ip + 1]]);
         self.ip += 2;
         Ok(val)
+    }
+
+    /// 读一个寄存器操作数：字节码里存的是编码后的字节，这里还原成槽号
+    ///
+    /// 所有读寄存器操作数的 handler 都必须走这里。`get_reg`/`set_reg` 保持
+    /// 「收槽号」的语义不变——内部的寄存器访问（native ABI、清理循环）用的是槽号，
+    /// 不能在那一层解码，否则编码表和槽位语义会缠在一起。
+    pub fn read_reg(&mut self) -> VmResult<u8> {
+        let encoded = self.read_u8()?;
+        Ok(crate::build_config::REG_DECODE[encoded as usize])
+    }
+
+    /// 读 NATIVE_READ_REG 的 u16 偏移量：逐字节用同一张置换表还原
+    pub fn read_encoded_offset(&mut self) -> VmResult<u16> {
+        let lo = crate::build_config::REG_DECODE[self.read_u8()? as usize];
+        let hi = crate::build_config::REG_DECODE[self.read_u8()? as usize];
+        Ok(u16::from_le_bytes([lo, hi]))
     }
 
     /// Read u16 from bytecode (little-endian), advance IP

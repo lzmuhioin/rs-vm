@@ -801,8 +801,7 @@ impl Compiler {
 
         // Stack now has: [struct_addr]
         // Store in temp register to preserve across field writes
-        let temp_reg = self.next_local_reg;
-        self.next_local_reg += 1;
+        let temp_reg = self.claim_slot();
         self.emit_dup();  // Keep address on stack for return
         self.emit_pop_reg(temp_reg);
 
@@ -839,8 +838,7 @@ impl Compiler {
         if let Some(rest) = &expr_struct.rest {
             // Compile base expression (pushes base struct address)
             self.compile_expr(rest)?;
-            let base_reg = self.next_local_reg;
-            self.next_local_reg += 1;
+            let base_reg = self.claim_slot();
             self.emit_pop_reg(base_reg);
 
             // Copy unspecified fields from base
@@ -855,8 +853,7 @@ impl Compiler {
                     self.emit_heap_load64();
 
                     // Store to new struct
-                    let value_reg = self.next_local_reg;
-                    self.next_local_reg += 1;
+                    let value_reg = self.claim_slot();
                     self.emit_pop_reg(value_reg);
 
                     self.emit_push_reg(temp_reg);
@@ -896,8 +893,7 @@ impl Compiler {
         self.emit_heap_alloc();
 
         // Store in temp register
-        let temp_reg = self.next_local_reg;
-        self.next_local_reg += 1;
+        let temp_reg = self.claim_slot();
         self.emit_dup();
         self.emit_pop_reg(temp_reg);
 
@@ -1169,8 +1165,7 @@ impl Compiler {
         self.emit_heap_alloc();
 
         // Store in temp register to preserve across element writes
-        let temp_reg = self.next_local_reg;
-        self.next_local_reg += 1;
+        let temp_reg = self.claim_slot();
         self.emit_dup();  // Keep address on stack for return
         self.emit_pop_reg(temp_reg);
 
@@ -1374,7 +1369,7 @@ impl Compiler {
 
                 // 右侧是子表达式：先算进临时寄存器，再合并
                 let saved = self.next_local_reg;
-                let tmp = saved;
+                let tmp = self.slot_for(saved);
                 self.next_local_reg = saved.saturating_add(1);
                 let result = self
                     .compile_expr_to_reg(&b.right, tmp)

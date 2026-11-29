@@ -215,7 +215,15 @@ pub struct Compiler {
     /// Struct definitions for compile-time field lookup
     pub(crate) struct_defs: BTreeMap<String, StructDef>,
     /// Next available register for locals
+    ///
+    /// 注意：现在它只是**序号**，不是槽号——真实槽号由 `slot_perm[序号]` 给出
+    /// （见 `claim_slot`）。顺序递增会让「槽号 = 声明顺序」在任何一次构建里都成立。
     pub(crate) next_local_reg: u8,
+    /// 变量槽发放的 per-function 置换：序号 -> 真实槽号
+    ///
+    /// 248..=255 是保留区（表达式临时池 248..=253、MBA 草稿 254/255、方法参数 250/251），
+    /// 不参与置换；置换只在前 248 个槽内进行。
+    pub(crate) slot_perm: [u8; 256],
     /// Current input buffer offset for next argument
     pub(crate) next_arg_offset: usize,
     /// Label name -> bytecode offset for jumps
@@ -288,6 +296,14 @@ impl Compiler {
             var_types: BTreeMap::new(),
             struct_defs: BTreeMap::new(),
             next_local_reg: 0,
+            slot_perm: {
+                // 恒等起步；真正洗牌在 `seed_slot_permutation`（拿到函数名之后）
+                let mut perm = [0u8; 256];
+                for (i, v) in perm.iter_mut().enumerate() {
+                    *v = i as u8;
+                }
+                perm
+            },
             next_arg_offset: 0,
             labels: BTreeMap::new(),
             fixups: Vec::new(),
@@ -362,8 +378,7 @@ impl Compiler {
         let Some(&offset) = self.arg_offsets.get(name) else {
             return;
         };
-        let reg = self.next_local_reg;
-        self.next_local_reg += 1;
+        let reg = self.claim_slot();
         // 直接读进目标寄存器：原来是 NATIVE_READ + POP_REG，每次形参提升多两次栈操作。
         self.emit_native_read_reg(reg, offset as u16);
         self.arg_regs.insert(name.to_string(), reg);
@@ -441,14 +456,52 @@ impl Compiler {
         self.define_var_internal(name, var_type, is_signed, true)
     }
 
+    /// 按函数名派生本函数的槽位置换
+    ///
+    /// 每个函数一套：若全构建共用一套，「第 k 个声明 → 固定槽号」在一个产物里照样成立。
+    /// 只洗 0..=247，保留区（248..=255）不动。
+    pub(crate) fn seed_slot_permutation(&mut self, func_name: &str) {
+        // FNV-1a，与 lib.rs 的 fn_id 同算法：同名函数在同一个构建里得到同一套置换
+        let mut hash = 0xcbf29ce484222325u64;
+        for byte in func_name.bytes() {
+            hash ^= u64::from(byte);
+            hash = hash.wrapping_mul(0x100000001b3);
+        }
+        let mut state = (crate::crypto::get_opcode_table().get_seed() ^ hash) | 1;
+
+        let mut perm = self.slot_perm;
+        for i in (1..248).rev() {
+            state ^= state >> 12;
+            state ^= state << 25;
+            state ^= state >> 27;
+            let r = state.wrapping_mul(0x2545f4914f6cdd1d);
+            let j = (r as usize) % (i + 1);
+            perm.swap(i, j);
+        }
+        self.slot_perm = perm;
+    }
+
+    /// 序号 -> 真实槽号
+    #[inline]
+    pub(crate) fn slot_for(&self, idx: u8) -> u8 {
+        self.slot_perm[idx as usize]
+    }
+
+    /// 领一个变量槽：`next_local_reg` 只当序号用，真实槽号来自本函数置换
+    #[inline]
+    pub(crate) fn claim_slot(&mut self) -> u8 {
+        let idx = self.next_local_reg;
+        self.next_local_reg = idx.wrapping_add(1);
+        self.slot_for(idx)
+    }
+
     /// Internal variable definition
     fn define_var_internal(&mut self, name: &str, var_type: VarType, is_signed: bool, is_borrowed: bool) -> Result<u8, CompileError> {
         if self.next_local_reg >= 248 {
             return Err(CompileError("Too many local variables (max 248)".to_string()));
         }
 
-        let reg = self.next_local_reg;
-        self.next_local_reg += 1;
+        let reg = self.claim_slot();
 
         // Determine if cleanup is needed - borrowed values never need cleanup
         // Unit structs/tuples (size 0) also don't need cleanup
@@ -707,6 +760,7 @@ pub(crate) fn compile_function_checked(
     let mut compiler = Compiler::with_options(mba_enabled, substitution_enabled);
     compiler.stack_check = stack_check;
     let func_name = func.sig.ident.to_string();
+    compiler.seed_slot_permutation(&func_name);
 
     // Register function arguments
     for arg in &func.sig.inputs {
@@ -980,6 +1034,66 @@ mod fused_fallback_tests {
             fused_plain_count(),
             0,
             "MUL/SAR 的融合形态在 Paranoid 档也必须回退（收益是立即数被加密）"
+        );
+    }
+
+    /// 槽位发放必须是置换，不是顺序递增
+    ///
+    /// 顺序递增会让「第 k 个声明的变量永远落在 k 号槽」在任何一次构建里都成立，
+    /// 反汇编者按出现顺序就能对上源码里的声明。
+    #[test]
+    fn slot_allocation_is_permuted() {
+        let mut c = Compiler::with_options(false, false);
+        c.seed_slot_permutation("demo_fn");
+        let slots: Vec<u8> = (0..8).map(|_| c.claim_slot()).collect();
+
+        assert_ne!(
+            slots,
+            vec![0u8, 1, 2, 3, 4, 5, 6, 7],
+            "前 8 个槽是 0..7 顺序发放——置换没生效"
+        );
+        let mut uniq = slots.clone();
+        uniq.sort_unstable();
+        uniq.dedup();
+        assert_eq!(uniq.len(), slots.len(), "同一函数内发了重复槽：{slots:?}");
+        assert!(slots.iter().all(|&s| s < 248), "越界进了保留区：{slots:?}");
+    }
+
+    /// 不同函数拿到的槽序不同
+    #[test]
+    fn different_functions_get_different_slot_order() {
+        let mut a = Compiler::with_options(false, false);
+        a.seed_slot_permutation("alpha");
+        let mut b = Compiler::with_options(false, false);
+        b.seed_slot_permutation("beta");
+        let sa: Vec<u8> = (0..8).map(|_| a.claim_slot()).collect();
+        let sb: Vec<u8> = (0..8).map(|_| b.claim_slot()).collect();
+        assert_ne!(sa, sb, "两个函数拿到同一套槽序——置换没有跟函数名绑定");
+    }
+
+    /// 寄存器操作数编码必须是双射且非恒等
+    #[test]
+    fn register_operand_encoding_is_a_non_identity_bijection() {
+        let mut seen = [false; 256];
+        for slot in 0..=255u8 {
+            let encoded = crate::crypto::encode_reg(slot);
+            assert!(
+                !seen[encoded as usize],
+                "encode_reg 不是双射：槽 {slot} 的编码 {encoded} 与更早的槽撞值"
+            );
+            seen[encoded as usize] = true;
+        }
+        assert!(
+            (0..=255u8).any(|s| crate::crypto::encode_reg(s) != s),
+            "encode_reg 是恒等映射——寄存器编码没生效"
+        );
+        // 纯异或掩码可以直接一元还原，不算编码
+        let masks: std::collections::BTreeSet<u8> = (0..=255u8)
+            .map(|s| crate::crypto::encode_reg(s) ^ s)
+            .collect();
+        assert!(
+            masks.len() > 1,
+            "encode_reg 是常数异或掩码，攻击者一次拟合就能还原全部寄存器号"
         );
     }
 }
