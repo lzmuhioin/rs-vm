@@ -90,7 +90,14 @@ impl RegGuard {
 
 impl Drop for RegGuard {
     fn drop(&mut self) {
-        let _ = self.pool.borrow_mut().release(self.reg);
+        if !self.pool.borrow_mut().release(self.reg) {
+            // 重复归还会让两个子表达式拿到同一个寄存器，产出「不崩溃、只算错值」
+            // 的事故。Drop 无法返回错误，只能在编译器内部立刻暴露。
+            panic!(
+                "编译器 bug：寄存器 R{} 被重复归还（同一寄存器不应释放两次）",
+                self.reg
+            );
+        }
     }
 }
 
@@ -166,6 +173,19 @@ mod tests {
         let r = p.alloc().expect("取一个");
         assert!(p.release(r), "首次归还应成功");
         assert!(!p.release(r), "重复归还必须被发现而不是静默通过");
+    }
+
+    #[test]
+    fn drop_detects_double_release() {
+        // 模拟编译器 bug：守卫尚未 Drop 时，同一编号已被还回池里。
+        // 旧实现 `let _ = release(...)` 把它静默吞掉，于是两个表达式可能拿到同一寄存器。
+        let p = pool();
+        let g = RegGuard::acquire(&p).expect("取一个");
+        let reg = g.reg();
+        assert!(p.borrow_mut().release(reg), "先手动归还，制造重复归还");
+
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(g)));
+        assert!(result.is_err(), "重复归还必须 panic，而不是静默通过");
     }
 
     #[test]

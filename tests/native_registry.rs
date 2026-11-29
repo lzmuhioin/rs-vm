@@ -50,15 +50,34 @@ fn test_replace() {
 
 #[test]
 fn test_builder() {
+    // 标准 ID 只占 0..9（每构建置换），自定义函数必须用 CUSTOM_START(128) 以上，
+    // 否则会与 with_hash() 注册的标准函数撞 ID（撞车会 panic，见决议）。
     let registry = NativeRegistryBuilder::new()
-        .with_function(0, |_| 100)
-        .with_function(1, |args| args.first().copied().unwrap_or(0) * 2)
+        .with_function(standard_ids::CUSTOM_START, |_| 100)
+        .with_function(standard_ids::CUSTOM_START + 1, |args| {
+            args.first().copied().unwrap_or(0) * 2
+        })
         .with_hash()
         .build();
 
-    assert_eq!(registry.call(0, &[]).unwrap(), 100);
-    assert_eq!(registry.call(1, &[21]).unwrap(), 42);
+    assert_eq!(registry.call(standard_ids::CUSTOM_START, &[]).unwrap(), 100);
+    assert_eq!(
+        registry.call(standard_ids::CUSTOM_START + 1, &[21]).unwrap(),
+        42
+    );
     assert!(registry.is_registered(standard_ids::HASH_FNV1A));
+}
+
+#[test]
+fn test_builder_rejects_duplicate_id() {
+    // builder 的链式签名无法返回 VmResult，但重复 ID 必须当场失败：
+    // 旧实现 `let _ = register(...)` 静默丢弃新函数，调用方以为注册成功。
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        NativeRegistryBuilder::new()
+            .with_function(0, |_| 1)
+            .with_function(0, |_| 2)
+    }));
+    assert!(result.is_err(), "重复 ID 应 panic，而不是静默保留旧函数");
 }
 
 #[test]

@@ -68,7 +68,8 @@ fn smc_execution_does_not_copy_state_per_instruction() {
 
     let mut warm = code.clone();
     encrypt_bytecode(&mut warm, &cfg);
-    let _ = execute_smc(warm, &[], &cfg);
+    // 预热执行的目的只是建好分配路径的缓存；它若失败，后面的计数就没有意义。
+    assert_eq!(execute_smc(warm, &[], &cfg), Ok(200), "预热执行必须成功");
 
     let mut enc = code.clone();
     encrypt_bytecode(&mut enc, &cfg);

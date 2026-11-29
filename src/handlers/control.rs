@@ -124,7 +124,8 @@ pub fn handle_ret(state: &mut VmState) -> VmResult<()> {
             Ok(())
         }
         None => {
-            // Return from main = halt
+            // Return from main = halt。空栈返回 0 与 HALT 的契约一致
+            // （`test_halt_with_empty_stack`）；手写字节码允许无返回值。
             state.halted = true;
             state.result = state.peek().unwrap_or(0);
             Ok(())

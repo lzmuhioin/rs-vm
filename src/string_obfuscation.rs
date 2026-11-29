@@ -36,6 +36,12 @@ use alloc::vec::Vec;
 ///
 /// # Returns
 /// The decrypted string
+///
+/// # Panics
+///
+/// Panics if the decrypted bytes are not valid UTF-8. 宏只加密合法 UTF-8 字面量，
+/// 所以这只可能是 build seed 与宏不一致、加密字节被篡改或内存损坏。静默返回空串
+/// 会让受保护逻辑在无错误信号的情况下改变行为（fail-open），因此选择立即中止。
 #[inline(never)] // Prevent inlining to make analysis harder
 pub fn decrypt_string(encrypted: &[u8], string_id: u64) -> String {
     let seed = get_build_seed();
@@ -47,8 +53,10 @@ pub fn decrypt_string(encrypted: &[u8], string_id: u64) -> String {
         decrypted.push(byte ^ key_byte);
     }
 
-    // Convert to string (should be valid UTF-8 if encryption was correct)
-    String::from_utf8(decrypted).unwrap_or_else(|_| String::new())
+    // Convert to string (macro only encrypts valid UTF-8 literals; failure means
+    // seed mismatch, tampered bytes or memory corruption — never silently empty).
+    String::from_utf8(decrypted)
+        .expect("aegis: decrypted string is not valid UTF-8 (seed mismatch or tampered data)")
 }
 
 /// Decrypt and return as static str.
@@ -200,5 +208,17 @@ mod tests {
 
         // Different positions should produce different keys
         assert_ne!(key1, key2);
+    }
+
+    #[test]
+    #[should_panic(expected = "not valid UTF-8")]
+    fn test_decrypt_string_rejects_invalid_utf8() {
+        // 解密结果非 UTF-8 = seed 不匹配 / 数据被篡改 / 编译期加密就是错的。
+        // 旧实现静默返回空串，让受保护逻辑在无错误信号的情况下改变行为（fail-open）。
+        let seed = get_build_seed();
+        let string_id = 0xBAD0BAD0u64;
+        // 构造一段解密后为 0xFF 的密文（0xFF 不是合法 UTF-8 起始字节）
+        let encrypted = vec![0xFF ^ derive_key_byte(&seed, string_id, 0)];
+        let _ = decrypt_string(&encrypted, string_id);
     }
 }

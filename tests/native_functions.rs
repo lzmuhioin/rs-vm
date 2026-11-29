@@ -125,18 +125,21 @@ fn test_native_call_chain() {
 
 #[test]
 fn test_registry_builder() {
+    // 自定义 ID 必须 >= CUSTOM_START：标准 ID 在 0..9 内每构建置换。
     let registry = NativeRegistryBuilder::new()
-        .with_function(0, |_| 100)
-        .with_function(1, |args| args.first().copied().unwrap_or(0) + 1)
+        .with_function(standard_ids::CUSTOM_START, |_| 100)
+        .with_function(standard_ids::CUSTOM_START + 1, |args| {
+            args.first().copied().unwrap_or(0) + 1
+        })
         .with_hash()
         .build();
 
-    let code1 = vec![native::NATIVE_CALL, 0, 0, exec::HALT];
+    let code1 = vec![native::NATIVE_CALL, standard_ids::CUSTOM_START, 0, exec::HALT];
     assert_eq!(execute_with_natives(&code1, &[], &registry).unwrap(), 100);
 
     let code2 = vec![
         stack::PUSH_IMM8, 41,
-        native::NATIVE_CALL, 1, 1,
+        native::NATIVE_CALL, standard_ids::CUSTOM_START + 1, 1,
         exec::HALT,
     ];
     assert_eq!(execute_with_natives(&code2, &[], &registry).unwrap(), 42);

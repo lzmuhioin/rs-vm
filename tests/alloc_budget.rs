@@ -37,7 +37,7 @@ static COUNTER: Counting = Counting;
 
 fn allocs_per_call(code: &[u8], warmup: usize, calls: usize) -> f64 {
     for _ in 0..warmup {
-        let _ = execute(code, &[]);
+        execute(code, &[]).expect("预热执行必须成功");
     }
     let before = ALLOCS.load(Ordering::Relaxed);
     for _ in 0..calls {

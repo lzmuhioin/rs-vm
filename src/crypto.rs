@@ -109,6 +109,9 @@ fn os_random_nonce() -> Option<[u8; NONCE_SIZE]> {
 /// Encrypt bytecode using AES-256-GCM
 ///
 /// Returns (ciphertext, tag)
+// `aes_gcm::Error` 刻意不携带细节（统一错误才能避免 padding-oracle 类旁路），
+// 映射成统一的 `DecryptionFailed` 属设计：这里没有可保留的上游信息。
+#[allow(clippy::map_err_ignore)]
 pub fn encrypt_bytecode(
     key: &[u8; KEY_SIZE],
     nonce: &[u8; NONCE_SIZE],
@@ -139,6 +142,8 @@ pub fn encrypt_bytecode(
 }
 
 /// Decrypt bytecode using AES-256-GCM
+// 同 `encrypt_bytecode`：aes-gcm 的错误统一且无细节，不能也不该向上传播。
+#[allow(clippy::map_err_ignore)]
 pub fn decrypt_bytecode(
     key: &[u8; KEY_SIZE],
     nonce: &[u8; NONCE_SIZE],

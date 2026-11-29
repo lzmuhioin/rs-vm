@@ -57,10 +57,13 @@ fn encode_is_not_identity_nor_a_constant_xor_mask() {
 /// 而临时槽恰好是「离算法最近」的那批值。
 #[test]
 fn reserved_slots_are_encoded_too() {
-    for slot in 248..=255u8 {
-        assert_ne!(
-            REG_ENCODE[slot as usize], slot,
-            "保留区槽 {slot} 没被编码，临时值在字节码里是明文槽号"
-        );
-    }
+    // 不能逐槽 assert_ne：随机置换下单个槽恰好编码成自身的概率是 1/256，
+    // 8 个槽全不撞的概率只有 ~97%，那是 flaky 测试而不是判据。
+    let plain: Vec<u8> = (248..=255u8)
+        .filter(|&slot| REG_ENCODE[slot as usize] == slot)
+        .collect();
+    assert!(
+        plain.len() < 8,
+        "保留区 248..=255 全部是明文槽号（{plain:?}）：临时值在字节码里可直接读"
+    );
 }

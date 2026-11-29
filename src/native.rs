@@ -180,11 +180,22 @@ impl NativeRegistryBuilder {
     }
 
     /// Register a function
+    ///
+    /// 自定义函数必须使用 [`standard_ids::CUSTOM_START`]（128）以上的 ID：标准函数
+    /// 的 ID 在 `0..=8` 内每构建随机置换，低段 ID 与它们共存会撞车。
+    ///
+    /// # Panics
+    ///
+    /// Panics if `id` is already registered. 链式 builder 无法返回 `VmResult`，
+    /// 但静默丢弃新函数会让调用方以为注册成功——重复 ID 属调用方编程错误，
+    /// 必须当场暴露。需要覆盖语义时用 [`NativeRegistry::register_replace`]。
     pub fn with_function<F>(mut self, id: u8, func: F) -> Self
     where
         F: Fn(&[u64]) -> u64 + Send + Sync + 'static,
     {
-        let _ = self.registry.register(id, func);
+        self.registry
+            .register(id, func)
+            .expect("NativeRegistryBuilder: native function id already registered");
         self
     }
 
@@ -199,6 +210,7 @@ impl NativeRegistryBuilder {
                 SystemTime::now()
                     .duration_since(UNIX_EPOCH)
                     .map(|d| d.as_millis() as u64)
+                    // 时钟异常时返回 0：与 `VmState::current_time_ns` 的哨兵约定一致。
                     .unwrap_or(0)
             }
             #[cfg(not(feature = "std"))]

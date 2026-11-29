@@ -35,7 +35,12 @@ fi
 
 if [ "$docs_only" -eq 0 ]; then
   echo "== cargo clippy --all-targets =="
-  cargo clippy --all-targets -- -D warnings
+  # 三条 restriction lint 专门抓「静默吞错」：`let _ = <Result>` / `result.ok();` /
+  # `map_err(|_| …)`。见 docs/adr/accepted/2026-11-29-silent-error-fail-closed.md。
+  cargo clippy --all-targets -- -D warnings \
+    -W clippy::let_underscore_must_use \
+    -W clippy::unused_result_ok \
+    -W clippy::map_err_ignore
   echo "== cargo test =="
   cargo test --quiet
   echo "== cargo test（vendor/aegis_vm_macro 编译器单测）=="

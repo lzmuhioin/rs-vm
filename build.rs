@@ -32,7 +32,10 @@ fn main() {
     // When ANTICHEAT_BUILD_KEY is set, use SOURCE_DATE_EPOCH or a fixed epoch to ensure
     // deterministic output and prevent unnecessary downstream recompilation.
     let timestamp = if let Ok(epoch) = env::var("SOURCE_DATE_EPOCH") {
-        epoch.parse::<u64>().unwrap_or(0)
+        // 显式设置却非法时必须报错：静默回落 0 会让「可复现构建」悄悄变成 1970。
+        epoch
+            .parse::<u64>()
+            .expect("SOURCE_DATE_EPOCH 必须是 Unix 秒数（u64）")
     } else if env::var("ANTICHEAT_BUILD_KEY").is_ok() {
         // Fixed key mode: use epoch 0 to ensure deterministic output
         0
@@ -268,10 +271,13 @@ fn main() {
     }
 
     // Write build history for debugging
-    write_build_history(
+    // 这是诊断产物，写失败不阻断构建，但必须显式告警而不是静默丢弃。
+    if let Err(err) = write_build_history(
         &build_seed, build_id, timestamp, &customer_id, &opcode_table,
         &magic_bytes, &native_ids, &register_map, &fnv_constants, xor_key, &flag_bits
-    );
+    ) {
+        println!("cargo:warning=build_history.txt 未写入: {err}");
+    }
 
     // Rerun conditions
     println!("cargo:rerun-if-env-changed=ANTICHEAT_BUILD_KEY");
@@ -330,7 +336,8 @@ fn generate_build_seed() -> [u8; 32] {
         // Use HMAC(build_key, seed_domain)
         // This ensures reproducible but secure seeds
         let seed = hmac_sha256(key.as_bytes(), b"anticheat-vm-seed-v1");
-        write_shared_seed(&seed);
+        write_shared_seed(&seed)
+            .expect("写入 .anticheat_build_seed 失败（vm-macro 编译期依赖它）");
         return seed;
     }
 
@@ -343,7 +350,8 @@ fn generate_build_seed() -> [u8; 32] {
         return seed;
     }
     let seed = generate_random_seed();
-    write_shared_seed(&seed);
+    write_shared_seed(&seed)
+        .expect("写入 .anticheat_build_seed 失败（vm-macro 编译期依赖它）");
     seed
 }
 
@@ -366,32 +374,39 @@ fn read_shared_seed() -> Option<[u8; 32]> {
 }
 
 /// Write seed to shared location for vm-macro to read
-fn write_shared_seed(seed: &[u8; 32]) {
-    // Write to target directory so vm-macro can find it
-    if let Ok(out_dir) = env::var("OUT_DIR") {
-        // OUT_DIR is like:
-        //   target/debug/build/anticheat-vm-xxx/out (native)
-        //   target/aarch64-linux-android/debug/build/xxx/out (cross-compile)
-        // Find the actual "target" directory (not debug/release inside it)
-        let target_dir = Path::new(&out_dir)
-            .ancestors()
-            .find(|p| p.file_name().is_some_and(|n| n == "target"));
-
-        if let Some(target) = target_dir {
-            let seed_file = target.join(".anticheat_build_seed");
-            if let Ok(f) = File::create(&seed_file) {
-                let mut f = BufWriter::new(f);
-                // Write as hex
-                for byte in seed {
-                    let _ = write!(f, "{:02x}", byte);
-                }
-            }
-        }
+///
+/// 该文件是 proc-macro 编译期的硬依赖：写失败必须当场失败，否则宏只会报
+/// 「找不到 .anticheat_build_seed」，把真正的 IO 错误掩盖成误导性提示。
+fn write_shared_seed(seed: &[u8; 32]) -> io::Result<()> {
+    let out_dir = env::var("OUT_DIR")
+        .map_err(|err| io::Error::new(io::ErrorKind::NotFound, format!("OUT_DIR 未设置: {err}")))?;
+    // OUT_DIR is like:
+    //   target/debug/build/anticheat-vm-xxx/out (native)
+    //   target/aarch64-linux-android/debug/build/xxx/out (cross-compile)
+    // Find the actual "target" directory (not debug/release inside it)
+    let target_dir = Path::new(&out_dir)
+        .ancestors()
+        .find(|p| p.file_name().is_some_and(|n| n == "target"))
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::NotFound,
+                format!("在 {out_dir} 的祖先目录里找不到名为 target 的构建目录"),
+            )
+        })?;
+    let seed_file = target_dir.join(".anticheat_build_seed");
+    let mut f = BufWriter::new(File::create(&seed_file)?);
+    // Write as hex
+    for byte in seed {
+        write!(f, "{:02x}", byte)?;
     }
+    f.flush()?;
+    Ok(())
 }
 
-/// Write opcode encode table to shared location for vm-macro to read
-/// This ensures macro and runtime use EXACTLY the same opcode mapping
+/// 把一张 256 字节表按十六进制写到 target/ 下的共享文件（vm-macro 编译期读取）
+///
+/// 两端共用同一份文件，而不是「各自按 seed 重算」——后者一旦漂移，会以
+/// 「所有寄存器/操作码错位」的形式炸开，定位成本极高。
 fn write_shared_table(file_name: &str, bytes: &[u8; 256]) -> io::Result<()> {
     let out_dir = env::var("OUT_DIR")
         .map_err(|err| io::Error::new(io::ErrorKind::NotFound, format!("OUT_DIR 未设置: {err}")))?;
@@ -433,67 +448,65 @@ fn write_build_history(
     fnv_constants: &FnvConstants,
     xor_key: u8,
     flag_bits: &FlagBits,
-) {
+) -> io::Result<()> {
     use std::fs::OpenOptions;
 
     // Find project root (where Cargo.toml is)
     let history_path = if let Ok(manifest_dir) = env::var("CARGO_MANIFEST_DIR") {
-        Some(Path::new(&manifest_dir).join("build_history.txt"))
+        Path::new(&manifest_dir).join("build_history.txt")
     } else {
-        Some(Path::new("build_history.txt").to_path_buf())
+        Path::new("build_history.txt").to_path_buf()
     };
 
-    let Some(history_path) = history_path else { return };
-
-    let Ok(file) = OpenOptions::new()
+    let file = OpenOptions::new()
         .create(true)
         .append(true)
-        .open(&history_path) else { return };
+        .open(&history_path)?;
     let mut file = BufWriter::new(file);
 
     // Format timestamp as human readable
     let datetime = format_timestamp(timestamp);
 
-    writeln!(file, "================================================================================").ok();
-    writeln!(file, "BUILD: {}", datetime).ok();
-    writeln!(file, "================================================================================").ok();
-    writeln!(file, "Timestamp:   {} ({})", timestamp, datetime).ok();
-    writeln!(file, "Customer ID: {}", customer_id).ok();
-    writeln!(file, "Build ID:    0x{:016x}", build_id).ok();
-    writeln!(file).ok();
+    writeln!(file, "================================================================================")?;
+    writeln!(file, "BUILD: {}", datetime)?;
+    writeln!(file, "================================================================================")?;
+    writeln!(file, "Timestamp:   {} ({})", timestamp, datetime)?;
+    writeln!(file, "Customer ID: {}", customer_id)?;
+    writeln!(file, "Build ID:    0x{:016x}", build_id)?;
+    writeln!(file)?;
 
     // Seed as hex
-    write!(file, "Seed: ").ok();
+    write!(file, "Seed: ")?;
     for byte in seed {
-        write!(file, "{:02x}", byte).ok();
+        write!(file, "{:02x}", byte)?;
     }
-    writeln!(file).ok();
-    writeln!(file).ok();
+    writeln!(file)?;
+    writeln!(file)?;
 
     // MAGIC bytes
     writeln!(file, "MAGIC Bytes: 0x{:02x} 0x{:02x} 0x{:02x} 0x{:02x}",
-             magic_bytes[0], magic_bytes[1], magic_bytes[2], magic_bytes[3]).ok();
-    writeln!(file).ok();
+             magic_bytes[0], magic_bytes[1], magic_bytes[2], magic_bytes[3])?;
+    writeln!(file)?;
 
     // Important opcodes (shuffled values)
-    writeln!(file, "Shuffled Opcodes (base -> shuffled):").ok();
-    writeln!(file, "  PUSH_IMM8:  0x02 -> 0x{:02x}", opcode_table.encode[0x02]).ok();
-    writeln!(file, "  PUSH_IMM:   0x01 -> 0x{:02x}", opcode_table.encode[0x01]).ok();
-    writeln!(file, "  DROP:       0x07 -> 0x{:02x}", opcode_table.encode[0x07]).ok();
-    writeln!(file, "  ADD:        0x20 -> 0x{:02x}", opcode_table.encode[0x20]).ok();
-    writeln!(file, "  SUB:        0x21 -> 0x{:02x}", opcode_table.encode[0x21]).ok();
-    writeln!(file, "  MUL:        0x22 -> 0x{:02x}", opcode_table.encode[0x22]).ok();
-    writeln!(file, "  XOR:        0x23 -> 0x{:02x}", opcode_table.encode[0x23]).ok();
-    writeln!(file, "  CMP:        0x30 -> 0x{:02x}", opcode_table.encode[0x30]).ok();
-    writeln!(file, "  JMP:        0x31 -> 0x{:02x}", opcode_table.encode[0x31]).ok();
-    writeln!(file, "  JZ:         0x32 -> 0x{:02x}", opcode_table.encode[0x32]).ok();
-    writeln!(file, "  JNZ:        0x33 -> 0x{:02x}", opcode_table.encode[0x33]).ok();
-    writeln!(file, "  NOP:        0x40 -> 0x{:02x}", opcode_table.encode[0x40]).ok();
-    writeln!(file, "  HALT:       0xFF -> 0xff (fixed)").ok();
-    writeln!(file).ok();
+    writeln!(file, "Shuffled Opcodes (base -> shuffled):")?;
+    writeln!(file, "  PUSH_IMM8:  0x02 -> 0x{:02x}", opcode_table.encode[0x02])?;
+    writeln!(file, "  PUSH_IMM:   0x01 -> 0x{:02x}", opcode_table.encode[0x01])?;
+    writeln!(file, "  DROP:       0x07 -> 0x{:02x}", opcode_table.encode[0x07])?;
+    writeln!(file, "  ADD:        0x20 -> 0x{:02x}", opcode_table.encode[0x20])?;
+    writeln!(file, "  SUB:        0x21 -> 0x{:02x}", opcode_table.encode[0x21])?;
+    writeln!(file, "  MUL:        0x22 -> 0x{:02x}", opcode_table.encode[0x22])?;
+    writeln!(file, "  XOR:        0x23 -> 0x{:02x}", opcode_table.encode[0x23])?;
+    writeln!(file, "  CMP:        0x30 -> 0x{:02x}", opcode_table.encode[0x30])?;
+    writeln!(file, "  JMP:        0x31 -> 0x{:02x}", opcode_table.encode[0x31])?;
+    writeln!(file, "  JZ:         0x32 -> 0x{:02x}", opcode_table.encode[0x32])?;
+    writeln!(file, "  JNZ:        0x33 -> 0x{:02x}", opcode_table.encode[0x33])?;
+    writeln!(file, "  NOP:        0x40 -> 0x{:02x}", opcode_table.encode[0x40])?;
+    writeln!(file, "  HALT:       0xFF -> 0xff (fixed)")?;
+    writeln!(file)?;
 
     // Handler Duplication aliases
-    writeln!(file, "Handler Duplication (aliases that decode to same base):").ok();
+    writeln!(file, "Handler Duplication (aliases that decode to same base):")?;
     for &base in DUPLICATED_OPCODES {
         let base_name = match base {
             0x20 => "ADD",
@@ -508,51 +521,54 @@ fn write_build_history(
         if let Some(aliases) = opcode_table.aliases.get(&base) {
             let alias_str: Vec<String> = aliases.iter().map(|a| format!("0x{:02x}", a)).collect();
             writeln!(file, "  {}: primary=0x{:02x}, aliases=[{}]",
-                     base_name, primary, alias_str.join(", ")).ok();
+                     base_name, primary, alias_str.join(", "))?;
         }
     }
-    writeln!(file).ok();
+    writeln!(file)?;
 
     // Native function IDs
-    writeln!(file, "Native Function IDs:").ok();
-    writeln!(file, "  CHECK_ROOT:      {}", native_ids.check_root).ok();
-    writeln!(file, "  CHECK_EMULATOR:  {}", native_ids.check_emulator).ok();
-    writeln!(file, "  CHECK_HOOKS:     {}", native_ids.check_hooks).ok();
-    writeln!(file, "  CHECK_DEBUGGER:  {}", native_ids.check_debugger).ok();
-    writeln!(file, "  CHECK_TAMPER:    {}", native_ids.check_tamper).ok();
-    writeln!(file, "  GET_TIMESTAMP:   {}", native_ids.get_timestamp).ok();
-    writeln!(file, "  HASH_FNV1A:      {}", native_ids.hash_fnv1a).ok();
-    writeln!(file, "  READ_MEMORY:     {}", native_ids.read_memory).ok();
-    writeln!(file, "  GET_DEVICE_HASH: {}", native_ids.get_device_hash).ok();
-    writeln!(file).ok();
+    writeln!(file, "Native Function IDs:")?;
+    writeln!(file, "  CHECK_ROOT:      {}", native_ids.check_root)?;
+    writeln!(file, "  CHECK_EMULATOR:  {}", native_ids.check_emulator)?;
+    writeln!(file, "  CHECK_HOOKS:     {}", native_ids.check_hooks)?;
+    writeln!(file, "  CHECK_DEBUGGER:  {}", native_ids.check_debugger)?;
+    writeln!(file, "  CHECK_TAMPER:    {}", native_ids.check_tamper)?;
+    writeln!(file, "  GET_TIMESTAMP:   {}", native_ids.get_timestamp)?;
+    writeln!(file, "  HASH_FNV1A:      {}", native_ids.hash_fnv1a)?;
+    writeln!(file, "  READ_MEMORY:     {}", native_ids.read_memory)?;
+    writeln!(file, "  GET_DEVICE_HASH: {}", native_ids.get_device_hash)?;
+    writeln!(file)?;
 
     // Register mapping
-    writeln!(file, "Register Mapping (logical -> physical):").ok();
+    writeln!(file, "Register Mapping (logical -> physical):")?;
     for (i, physical) in register_map.map.iter().enumerate() {
-        writeln!(file, "  R{} -> physical {}", i, physical).ok();
+        writeln!(file, "  R{} -> physical {}", i, physical)?;
     }
-    writeln!(file).ok();
+    writeln!(file)?;
 
     // FNV constants
-    writeln!(file, "FNV Hash Constants:").ok();
-    writeln!(file, "  BASIS_64: 0x{:016x}", fnv_constants.basis_64).ok();
-    writeln!(file, "  PRIME_64: 0x{:016x}", fnv_constants.prime_64).ok();
-    writeln!(file, "  BASIS_32: 0x{:08x}", fnv_constants.basis_32).ok();
-    writeln!(file, "  PRIME_32: 0x{:08x}", fnv_constants.prime_32).ok();
-    writeln!(file).ok();
+    writeln!(file, "FNV Hash Constants:")?;
+    writeln!(file, "  BASIS_64: 0x{:016x}", fnv_constants.basis_64)?;
+    writeln!(file, "  PRIME_64: 0x{:016x}", fnv_constants.prime_64)?;
+    writeln!(file, "  BASIS_32: 0x{:08x}", fnv_constants.basis_32)?;
+    writeln!(file, "  PRIME_32: 0x{:08x}", fnv_constants.prime_32)?;
+    writeln!(file)?;
 
     // XOR key
-    writeln!(file, "XOR Obfuscation Key: 0x{:02x}", xor_key).ok();
-    writeln!(file).ok();
+    writeln!(file, "XOR Obfuscation Key: 0x{:02x}", xor_key)?;
+    writeln!(file)?;
 
     // Flag bits
-    writeln!(file, "Flag Bit Positions:").ok();
-    writeln!(file, "  ZERO:     0b{:08b}", flag_bits.zero).ok();
-    writeln!(file, "  CARRY:    0b{:08b}", flag_bits.carry).ok();
-    writeln!(file, "  OVERFLOW: 0b{:08b}", flag_bits.overflow).ok();
-    writeln!(file, "  SIGN:     0b{:08b}", flag_bits.sign).ok();
-    writeln!(file).ok();
-    writeln!(file).ok();
+    writeln!(file, "Flag Bit Positions:")?;
+    writeln!(file, "  ZERO:     0b{:08b}", flag_bits.zero)?;
+    writeln!(file, "  CARRY:    0b{:08b}", flag_bits.carry)?;
+    writeln!(file, "  OVERFLOW: 0b{:08b}", flag_bits.overflow)?;
+    writeln!(file, "  SIGN:     0b{:08b}", flag_bits.sign)?;
+    writeln!(file)?;
+    writeln!(file)?;
+    // BufWriter 的 drop 会吞掉 flush 错误：显式 flush 才能把磁盘满等问题报出去。
+    file.flush()?;
+    Ok(())
 }
 
 /// Format unix timestamp as human readable string
@@ -619,7 +635,7 @@ fn generate_random_seed() -> [u8; 32] {
     // Fallback: combine multiple entropy sources
     let timestamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .unwrap_or_default();
+        .expect("系统时钟早于 UNIX_EPOCH，无法用时钟作为熵源");
 
     let mut entropy = Vec::new();
     entropy.extend_from_slice(&timestamp.as_nanos().to_le_bytes());
@@ -830,13 +846,11 @@ const DUPLICATED_OPCODES: &[u8] = &[
     0x30, // CMP - control flow critical
 ];
 
-/// Generate shuffled opcode table from build seed
-/// Returns a mapping: shuffled_value -> base_value (for runtime decode)
-/// And we also need: base_value -> shuffled_value (for compile-time encode)
+/// 寄存器操作数编码表（per-build 双射）
 ///
-/// Handler Duplication: Critical opcodes (ADD, SUB, XOR, CMP) get multiple
-/// shuffled values that all decode to the same base opcode. This confuses
-/// reverse engineers who see different opcodes doing the same thing.
+/// `REG_ENCODE[slot] = 写进字节码的那个字节`，运行时用 `REG_DECODE`（它的逆）还原。
+/// 目的：字节码里的寄存器操作数不再是槽号本身，「槽号 = 声明顺序」这条启发式在产物里
+/// 不成立；跨构建也不构成固定异或/仿射关系（判据见 `tests/register_obfuscation.rs`）。
 fn generate_reg_table(seed: &[u8; 32]) -> [u8; 256] {
     // 独立域串：与 opcode/寄存器其它用途的表分开，避免同一 seed 派生出相关性
     let key = hmac_sha256(seed, b"reg-operand-encode-v1");
@@ -884,6 +898,13 @@ fn write_reg_table(f: &mut BufWriter<File>, encode: &[u8; 256]) {
     writeln!(f).unwrap();
 }
 
+/// Generate shuffled opcode table from build seed
+/// Returns a mapping: shuffled_value -> base_value (for runtime decode)
+/// And we also need: base_value -> shuffled_value (for compile-time encode)
+///
+/// Handler Duplication: Critical opcodes (ADD, SUB, XOR, CMP) get multiple
+/// shuffled values that all decode to the same base opcode. This confuses
+/// reverse engineers who see different opcodes doing the same thing.
 fn generate_opcode_table(seed: &[u8; 32]) -> OpcodeTable {
     // Derive shuffle key from seed
     let shuffle_key = hmac_sha256(seed, b"opcode-shuffle-v1");
