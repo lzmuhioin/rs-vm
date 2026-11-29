@@ -53,7 +53,14 @@ pub fn run_with_native_table(state: &mut VmState) -> VmResult<()> {
         // 小 n（4~6）时整段执行流只有几十条，直接读即可，不需要任何关于语义的假设。
         #[cfg(all(debug_assertions, feature = "std"))]
         if std::env::var_os("AEGIS_TRACEALL").is_some() {
-            eprintln!("TRACE ip={trace_ip:>4} op={opcode:02X} sp={}", state.stack.len());
+            // 打印「本构建自己的」base opcode 与助记符：裸 hex 无法与源码对齐，
+            // 而用外部存的表去解码会撞上「表属于别的构建」，是本次定位耗时的主因。
+            let base = crate::build_config::OPCODE_DECODE[opcode as usize];
+            eprintln!(
+                "TRACE ip={trace_ip:>4} raw={opcode:02X} base={base:02X} {:<22} sp={}",
+                crate::opcodes::opcode_name(base),
+                state.stack.len()
+            );
         }
 
         // 动态剖析：只统计，不改执行路径。

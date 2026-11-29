@@ -503,7 +503,7 @@ pub mod flags {
 }
 
 /// Get opcode name for debugging
-#[cfg(feature = "vm_debug")]
+#[cfg(any(feature = "vm_debug", debug_assertions))]
 pub fn opcode_name(op: u8) -> &'static str {
     match op {
         stack::PUSH_IMM => "PUSH_IMM",
