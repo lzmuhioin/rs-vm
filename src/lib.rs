@@ -55,6 +55,9 @@ pub mod error;
 #[cfg(feature = "prof")]
 pub mod prof;
 pub mod opcodes;
+/// 运行期诊断：字节码反汇编等（仅 debug + std，见 docs/adr/draft/2026-11-29-fast-debug-tooling.md）
+#[cfg(all(debug_assertions, feature = "std"))]
+pub mod diag;
 pub mod state;
 pub mod handlers;
 pub mod engine;

@@ -1,7 +1,7 @@
 # 决策记录: 快速调试工具（立项）
 
-Status: draft — 阶段一（运行期可读轨迹 + `scripts/dbg.sh`）已落地；阶段二（编译期槽位审计、
-运行期字节码打印）未实施。
+Status: draft — 阶段一（运行期可读轨迹 + 运行期反汇编 + `scripts/dbg.sh`）已落地；阶段二（编译期槽位
+审计）未实施。
 
 ## 问题
 
@@ -27,19 +27,25 @@ Status: draft — 阶段一（运行期可读轨迹 + `scripts/dbg.sh`）已落�
    `TRACE ip=.. raw=.. base=.. <助记符> sp=..`，`base` 由运行时的 `OPCODE_DECODE` 现场解出，
    助记符用 `opcodes::opcode_name`（`cfg` 放宽到 `debug_assertions`）。
    **判据：一次编译后，同一份二进制可反复开关该环境变量，且永远不需要外部表**。
-2. **`scripts/dbg.sh`**：把「单用例 / 可读轨迹 / 多 seed 扫描 / 全量门禁」拆成四个子命令，
-   默认路径都是**单用例**，全量必须显式 `gate`。`seeds` 子命令扫固定 seed 并汇总通过率。
+2. **运行期反汇编 `AEGIS_BC=1`**：三个执行循环（`run_with_native_table` / `run` /
+   `run_with_natives`）进入时调 `diag::on_enter`，把**最终字节码**按指令切开打印
+   `ip / base / 助记符 / 操作数`。这条替代了宏侧 `AEGIS_DUMP` 的绝大多数用途——
+   后者是编译期开关，看一次就要 `touch` + 重编译。操作数形状由
+   `opcodes::operand_spec`（39 条，`'r'`=寄存器、数字=字节宽度）给出，寄存器按本构建的
+   `REG_DECODE` 解成槽号，因此「哪条指令碰了哪个槽」不用再猜。
+3. **`scripts/dbg.sh`**：`one`（单用例）/ `bc`（反汇编）/ `trace`（逐条轨迹）/
+   `seeds`（多 seed 通过率）/ `fast`（≈60 秒快门禁）/ `gate`（全量）/ `ls`（列用例）。
+   默认路径都是单用例，全量必须显式 `gate`。
+4. **诊断代码集中在一个模块** `src/diag.rs`（`cfg(all(debug_assertions, feature = "std"))`），
+   附带单元测试：任意字节串反汇编不死循环、操作数解码正确。
 
-### 阶段二（未实施，先记下判据）
+### 阶段二（未实施，判据已写进本决议）
 
 3. **编译期槽位审计**：`finalize()` 时校验「每一个发射出去的寄存器操作数」都属于
    {变量实际槽} ∪ {ReservedPool 248..=255}，否则报编译错误，并打印 `slot -> 所有者` 表。
    目的是把「临时寄存器借用变量序号」这种**静默撞号**变成编译期红灯——本次 bug 的表现
    （序号 9 的槽被当成变量用）正是这一类。
-4. **运行期字节码打印** `AEGIS_BC=1`：运行时打印最终字节码并按操作数长度切分成
-   `ip / base / 助记符 / 操作数`，彻底摆脱「宏 dump 需要重编译」，也让「直写字节段」
-   （substitution / 零值前缀）可以和逻辑流对齐。
-5. **诊断开关一律运行期读**：新加的诊断设施只允许 `#[cfg(all(debug_assertions, feature = "std"))]`
+4. **诊断开关一律运行期读**：新加的诊断设施只允许 `#[cfg(all(debug_assertions, feature = "std"))]`
    门控 + 运行期 `env::var_os` 判断；**禁止**再把开关做成编译期常量。
 
 ## 提案

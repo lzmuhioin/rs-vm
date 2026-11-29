@@ -36,6 +36,8 @@ pub fn execute_with_native_table(code: &[u8], input: &[u8], native_table: &[fn(&
 /// Main execution loop with native function table support
 pub fn run_with_native_table(state: &mut VmState) -> VmResult<()> {
     let empty_registry = crate::native::empty_registry();
+    #[cfg(all(debug_assertions, feature = "std"))]
+    crate::diag::on_enter(state.code);
     while !state.halted && state.ip < state.code.len() {
         // Instruction count limit
         state.instruction_count += 1;
@@ -48,40 +50,9 @@ pub fn run_with_native_table(state: &mut VmState) -> VmResult<()> {
         #[cfg(all(debug_assertions, feature = "std"))]
         let trace_ip = state.ip;
         let opcode = state.read_u8()?;
-        // 全指令跟踪（仅 debug）：`AEGIS_TRACEALL=1` 时把每条**已执行**指令和当时的栈深打出来。
-        // 为什么不只用环形缓冲：环缓冲只记压栈点，看不出「哪一条之后深度不降」。
-        // 小 n（4~6）时整段执行流只有几十条，直接读即可，不需要任何关于语义的假设。
+        // 全指令跟踪（仅 debug，运行期开关）：见 `crate::diag`
         #[cfg(all(debug_assertions, feature = "std"))]
-        if std::env::var_os("AEGIS_TRACEALL").is_some() {
-            // 打印「本构建自己的」base opcode 与助记符：裸 hex 无法与源码对齐，
-            // 而用外部存的表去解码会撞上「表属于别的构建」，是本次定位耗时的主因。
-            let base = crate::build_config::OPCODE_DECODE[opcode as usize];
-            // 操作数也解出来：'r' 按本构建的 REG_DECODE 解成槽号，数字按宽度取字面量。
-            // 没有这一步，轨迹只能看到「PUSH_REG」却不知道推的是哪个槽。
-            let mut ops = String::new();
-            let mut p = state.ip;
-            if let Some(spec) = crate::opcodes::operand_spec(base) {
-                for ch in spec.chars() {
-                    let width = if ch == 'r' { 1 } else { ch.to_digit(10).unwrap_or(0) as usize };
-                    if p + width > state.code.len() { break; }
-                    let raw = &state.code[p..p + width];
-                    if ch == 'r' {
-                        let slot = crate::build_config::REG_DECODE[raw[0] as usize];
-                        ops.push_str(&format!(" r{slot}({raw:02x?})"));
-                    } else {
-                        let mut v: u64 = 0;
-                        for (i, b) in raw.iter().enumerate() { v |= (*b as u64) << (8 * i); }
-                        ops.push_str(&format!(" #{v}"));
-                    }
-                    p += width;
-                }
-            }
-            eprintln!(
-                "TRACE ip={trace_ip:>4} raw={opcode:02X} base={base:02X} {:<22} sp={}{ops}",
-                crate::opcodes::opcode_name(base),
-                state.stack.len()
-            );
-        }
+        crate::diag::on_instruction(trace_ip, opcode, state.code, state.ip, state.stack.len());
 
         // 动态剖析：只统计，不改执行路径。
         #[cfg(feature = "prof")]
@@ -110,6 +81,14 @@ pub fn run(state: &mut VmState) -> VmResult<()> {
 /// Main execution loop with native function support
 /// Uses indirect threading (function pointer table) for opcode dispatch
 pub fn run_with_natives(state: &mut VmState, registry: &NativeRegistry) -> VmResult<()> {
+    // 运行期字节码反汇编：`AEGIS_BC=1` 时把**最终字节码**按指令切开打印。
+    //
+    // 为什么要它：宏侧的 `AEGIS_DUMP` 是**编译期**读环境变量，cargo 不会因为环境变量
+    // 变化重新展开，必须 touch 宏源码强制重编译（一轮 ≈ 40 秒）。而字节码是运行时
+    // 手里就有的东西：一次编译之后，任何时候都能把产物摊开看，且用的就是本构建自己的
+    // 解码表（不存在「表属于别的构建」的坑）。
+    #[cfg(all(debug_assertions, feature = "std"))]
+    crate::diag::on_enter(state.code);
     while !state.halted && state.ip < state.code.len() {
         // Instruction count limit
         state.instruction_count += 1;
@@ -118,7 +97,11 @@ pub fn run_with_natives(state: &mut VmState, registry: &NativeRegistry) -> VmRes
         }
 
         // Fetch opcode
+        #[cfg(all(debug_assertions, feature = "std"))]
+        let trace_ip = state.ip;
         let opcode = state.read_u8()?;
+        #[cfg(all(debug_assertions, feature = "std"))]
+        crate::diag::on_instruction(trace_ip, opcode, state.code, state.ip, state.stack.len());
         // 动态剖析：两条执行循环都必须计数，否则走 run_with_natives 的负载
         // 会静默统计成 0，测出来的「指令数」根本不是真实执行条数。
         #[cfg(feature = "prof")]
