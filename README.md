@@ -181,6 +181,10 @@ CMP/branch 特征；处理函数散落在二进制各处；opcode 映射藏在�
 *   **寄存器操作数编码 + 每函数槽位置换**（fork 新增，`REG_ENCODE` / `REG_DECODE`）。
 *   **完整性校验**（fork 新增自动接入）：全量哈希每档都有；Paranoid 档的区域哈希由
     `StaticIntegrity` 在解密后校验一次，失败返回 `VmError::IntegrityFailed`。
+*   **动态反调试**（fork 新增，`antidebug` 特性，默认开）：`execute*` 进执行循环前读
+    `/proc/self/status` 的 `TracerPid`，被调试器跟踪时返回 `VmError::DebuggerDetected`。
+    首次完整探测 + 每 4096 次调用复检（一次 `/proc` 读实测 6.4–8.9 µs，不能每调用都做）。
+    仅 Linux；其它平台编译期空实现。见 `docs/adr/draft/2026-11-29-anti-debug-hardening.md`。
 
 **已实现但未接线**——需要显式调用，或者干脆别指望：
 
@@ -241,6 +245,10 @@ CMP/branch 特征；处理函数散落在二进制各处；opcode 映射藏在�
 
 *   **单命令自查**：`./scripts/check.sh`（clippy `--all-targets -D warnings` → 全量 `cargo test`
     → 文档门禁）；`./scripts/check.sh --fast` 约 60 秒。
+*   **文档门禁**（`scripts/check-docs.py`）：README/AGENTS/CLAUDE/DEVELOPMENT + `docs/**` 的相对链接、
+    代码围栏配对、`文件:行号` 引用（文件能定位到、行号不超总行数）、`DEVELOPMENT` 特性表与
+    `Cargo.toml` 双向一致、`E00-Exx` 与 `VmError` 最大码一致；门禁自身由 `scripts/verify-gates.py`
+    用注入用例逐条验红（下限 14 条，只增不减）。
 *   **多 seed 验收**：seed 相关的产物 bug 单 seed 全绿毫无意义（本仓踩过两次），见 `./scripts/dbg.sh seeds`。
 *   **决策记录**：`docs/adr/{accepted,draft,rejected}/`，格式由 `scripts/validate_adr.py` 强制。
 *   **CI**：工具链追最新 stable、版本进日志（不钉 `rust-toolchain.toml`）；`actions/checkout` v4 → v7。
@@ -398,6 +406,7 @@ let result = execute_async(&bytecode, &input)?;
 ./scripts/check.sh --fast                   # 约 60 秒快速回路
 ./scripts/dbg.sh <子命令>                    # 快速调试（见「调试工具」）
 python3 scripts/validate_adr.py docs/adr    # 决议格式校验
+python3 scripts/verify-gates.py             # 门禁自证：注入缺陷，逐条要求变红
 ```
 
 改动约定（详见 `AGENTS.md`）：

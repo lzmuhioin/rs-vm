@@ -13,22 +13,18 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-COPY = ["AGENTS.md", "CLAUDE.md", "DEVELOPMENT.md", "docs", "scripts/validate_adr.py", "scripts/check-docs.py"]
-MIN_CASES = 8  # 注入用例下限，只许上调
+# 整棵仓库都要复制：行号引用要能按仓库结构解析（`src/state.rs:76`、`vendor/.../mod.rs`），
+# 只复制几个文件会让「引用的文件不存在」这条检查在干净副本上误红。
+SKIP_DIRS = ["target", "node_modules", ".git", ".venv", "__pycache__", "aegis-gate-*"]
+MIN_CASES = 14  # 注入用例下限，只许上调
 
 
 def make_tree() -> Path:
-    missing = [n for n in COPY if not (ROOT / n).exists()]
-    if missing:
-        raise FileNotFoundError(f"缺件，未做验红: {', '.join(missing)}")
-    dst = Path(tempfile.mkdtemp(prefix="aegis-gate-"))
-    for name in COPY:
-        src = ROOT / name
-        (dst / name).parent.mkdir(parents=True, exist_ok=True)
-        if src.is_dir():
-            shutil.copytree(src, dst / name)
-        else:
-            shutil.copy2(src, dst / name)
+    src_ok = (ROOT / "AGENTS.md").is_file()
+    if not src_ok:
+        raise FileNotFoundError("缺件，未做验红: AGENTS.md")
+    dst = Path(tempfile.mkdtemp(prefix="aegis-gate-")) / "tree"
+    shutil.copytree(ROOT, dst, ignore=shutil.ignore_patterns(*SKIP_DIRS))
     return dst
 
 
@@ -61,6 +57,13 @@ def main() -> int:
         ("子代理契约缺段", lambda t: (t / "docs/subagents.md").write_text("\n".join(ln for ln in (t / "docs/subagents.md").read_text(encoding="utf-8").splitlines() if not ln.strip().startswith("### BLOCKERS")) + "\n", encoding="utf-8"), "check-docs.py", (), 1, "BLOCKERS"),
         ("ADR Status 错位", lambda t: first_adr(t).write_text(first_adr(t).read_text(encoding="utf-8").replace("Status: accepted", "Status: draft", 1), encoding="utf-8"), "validate_adr.py", ("docs/adr",), 1, "不一致"),
         ("ADR 散落文件", lambda t: (t / "docs/adr/notes.md").write_text("# 笔记\n", encoding="utf-8"), "validate_adr.py", ("docs/adr",), 1, "散落"),
+        # ---- 2026-11-29 扩展的检查范围：README 纳入扫描 + 围栏 + 行号引用 + 特性表 + 错误码 ----
+        ("README 死链（此前不在扫描范围）", lambda t: append(t, "README.md", "\n[缺失](docs/nope.md)\n"), "check-docs.py", (), 1, "死链"),
+        ("围栏未闭合", lambda t: append(t, "README.md", "\n```rust\nfn x() {}\n"), "check-docs.py", (), 1, "代码围栏未闭合"),
+        ("行号超出文件", lambda t: append(t, "README.md", "\n见 `src/state.rs:999999`\n"), "check-docs.py", (), 1, "超出文件行数"),
+        ("行号引用的文件不存在", lambda t: append(t, "README.md", "\n见 `src/nope.rs:3`\n"), "check-docs.py", (), 1, "引用的文件不存在"),
+        ("特性漏进文档", lambda t: (t / "DEVELOPMENT.md").write_text("\n".join(ln for ln in (t / "DEVELOPMENT.md").read_text(encoding="utf-8").splitlines() if not ln.startswith("| `prof`")) + "\n", encoding="utf-8"), "check-docs.py", (), 1, "没进特性表"),
+        ("错误码范围写错", lambda t: append(t, "README.md", "\n错误码 E00-E99。\n"), "check-docs.py", (), 1, "错误码范围写成"),
     ]
     if len(cases) - 1 < MIN_CASES:
         print(f"用例数 {len(cases) - 1} 低于下限 {MIN_CASES}")

@@ -45,10 +45,12 @@ aegis_vm_macro 0.2.52 (`vendor/aegis_vm_macro`，已收进仓库) ── 编译�
 
 | 特性 | 作用 | 约束 |
 |---|---|---|
-| `default = std, handler_mutation, whitebox` | 常规保护 | — |
+| `default = std, handler_mutation, whitebox, antidebug` | 常规保护 | — |
 | `whitebox` | 完整白盒 AES | 加密字节码必需 |
 | `whitebox_lite` | 轻量（T-boxes，约 50KB） | 与 `whitebox` 二选一，WASM 用这个 |
 | `std` | 关闭即 `no_std`（用 `alloc`） | 无 `std` 时不得引入 std 依赖 |
+| `antidebug` | 动态反调试（Linux）：被 trace 时 `execute*` 返回 `DebuggerDetected` | 隐含 `std`；非 Linux 空实现；debug 构建可用 `AEGIS_NO_ANTIDEBUG` 放行 |
+| `prof` | 动态性能剖析：统计每条指令的实际执行次数 | 默认关闭，零运行时开销；`src/prof.rs` |
 | `async_vm` | 实验性异步执行器 | 有独立 CI job，不进默认门禁 |
 | `vm_debug` | VM 调试输出 | 发布产物不要带 |
 
