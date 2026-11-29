@@ -71,6 +71,9 @@ pub fn run_with_native_table(state: &mut VmState) -> VmResult<()> {
         if state.instruction_count > MAX_INSTRUCTIONS {
             return Err(VmError::MaxInstructionsExceeded);
         }
+        // 长时执行期间的反调试复检（每 INSTR_PERIOD 条指令一次，成本一次位与）。
+        #[cfg(feature = "antidebug")]
+        crate::antidebug::guard_periodic(state.instruction_count)?;
 
         // Fetch opcode
         // release 下不定义，避免 clippy 报「未使用变量」
@@ -124,6 +127,9 @@ pub fn run_with_natives(state: &mut VmState, registry: &NativeRegistry) -> VmRes
         if state.instruction_count > MAX_INSTRUCTIONS {
             return Err(VmError::MaxInstructionsExceeded);
         }
+        // 长时执行期间的反调试复检（每 INSTR_PERIOD 条指令一次，成本一次位与）。
+        #[cfg(feature = "antidebug")]
+        crate::antidebug::guard_periodic(state.instruction_count)?;
 
         // Fetch opcode
         #[cfg(all(debug_assertions, feature = "std"))]

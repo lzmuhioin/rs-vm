@@ -58,6 +58,9 @@ pub async fn run_async_with_native_table(state: &mut VmState<'_>) -> VmResult<()
         if state.instruction_count > MAX_INSTRUCTIONS {
             return Err(VmError::MaxInstructionsExceeded);
         }
+        // 长时执行期间的反调试复检（每 INSTR_PERIOD 条指令一次，成本一次位与）。
+        #[cfg(feature = "antidebug")]
+        crate::antidebug::guard_periodic(state.instruction_count)?;
 
         let opcode = state.read_u8()?;
         dispatch_indirect(state, opcode, empty_registry)?;
@@ -98,6 +101,9 @@ pub async fn run_async_with_natives(
         if state.instruction_count > MAX_INSTRUCTIONS {
             return Err(VmError::MaxInstructionsExceeded);
         }
+        // 长时执行期间的反调试复检（每 INSTR_PERIOD 条指令一次，成本一次位与）。
+        #[cfg(feature = "antidebug")]
+        crate::antidebug::guard_periodic(state.instruction_count)?;
 
         // Fetch opcode
         let opcode = state.read_u8()?;

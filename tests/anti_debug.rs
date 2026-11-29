@@ -36,6 +36,19 @@ fn child_payload_under_tracer() {
         Err(VmError::DebuggerDetected),
         "被 trace 时仍执行了字节码：动态反调试未生效"
     );
+
+    // 长时执行的周期复检（dispatch 循环每 INSTR_PERIOD 条指令调一次）：
+    // 未到周期不探测、到周期必须判死。这两条覆盖的是循环里那两行接线的真实行为。
+    assert_eq!(
+        aegis_vm::antidebug::guard_periodic(aegis_vm::antidebug::INSTR_PERIOD),
+        Err(VmError::DebuggerDetected),
+        "周期复检在被 trace 时没有判死"
+    );
+    assert_eq!(
+        aegis_vm::antidebug::guard_periodic(aegis_vm::antidebug::INSTR_PERIOD - 1),
+        Ok(()),
+        "未到复检周期就探测（会白付 /proc 读的成本）"
+    );
 }
 
 /// 父进程：附加到子进程，子进程必须拒绝执行（否则测试失败）。
