@@ -896,3 +896,90 @@ mod regalloc_tdd {
         );
     }
 }
+
+/// 融合算术形态在 Paranoid 档必须整体回退。
+///
+/// 融合指令（`ADD_REG_IMM` 等）在字节码里带着明文的立即数与目标寄存器，
+/// 既不过 MBA 也不过 `Substitution`——是保护层里最大的一块盲区。
+/// 这两条用例用**发射计数**判（长度判据在这里没有分辨力：回退后字节数相近）：
+/// Standard 档必须真的发出融合指令（否则第二条断言是空转），Paranoid 档必须一条都不发。
+#[cfg(test)]
+mod fused_fallback_tests {
+    use super::*;
+    use crate::compiler::emit::{fused_plain_count, reset_fused_plain};
+    use quote::quote;
+
+    /// 样本要覆盖：ADD/AND/XOR 的立即数形态与寄存器形态，外加 `for` 循环
+    /// （它走 `INC_REG`，是另一条融合发射路径）。
+    fn compile_sample(mba: bool) -> Vec<u8> {
+        let func: syn::ItemFn = syn::parse2(quote! {
+            fn sample(a: u64, b: u64) -> u64 {
+                let mut x = a;
+                x = x + 1;
+                x = x & 255;
+                x = x ^ 3;
+                x = x + b;
+                x = x & b;
+                x = x ^ b;
+                let mut s = 0u64;
+                for i in 0..3u64 {
+                    s = s + i;
+                }
+                x + s
+            }
+        })
+        .expect("parse sample fn");
+        compile_function_full(&func, mba, true).expect("compile sample fn")
+    }
+
+    #[test]
+    fn standard_still_emits_fused_forms() {
+        reset_fused_plain();
+        compile_sample(false);
+        assert!(
+            fused_plain_count() > 0,
+            "Standard 档应当发射融合指令——这条为 0 说明样本没覆盖到，第二条断言就失去意义"
+        );
+    }
+
+    #[test]
+    fn paranoid_emits_no_fused_arith_form() {
+        reset_fused_plain();
+        compile_sample(true);
+        assert_eq!(
+            fused_plain_count(),
+            0,
+            "Paranoid 档不允许发射融合算术指令：它们会绕过 MBA 与 Substitution"
+        );
+    }
+
+    /// MUL / SAR 的回退价值在**立即数**：它们没有字节码替身，但融合指令把操作数
+    /// 明文写在指令里；回退后走 `emit_constant`，Paranoid 档会被 `ValueCryptor`
+    /// 加密成解密序列。这条用例守住「MUL/SAR 也一起回退」，别让谁以后把
+    /// `ArithOp::Mul`/`ArithOp::Sar` 从枚举里删掉当成优化。
+    #[test]
+    fn mul_and_sar_fall_back_too() {
+        let func: syn::ItemFn = syn::parse2(quote! {
+            fn m(x: u64, s: i64) -> u64 {
+                let t = s >> 2;
+                (x * 6 + 1) + (t as u64)
+            }
+        })
+        .expect("parse");
+        // 先证明这条形状在 Standard 档**真的**走到 MUL/SAR 的融合发射器，
+        // 否则下面那句「Paranoid 为 0」是空转。
+        reset_fused_plain();
+        compile_function_full(&func, false, true).expect("compile standard");
+        assert!(
+            fused_plain_count() > 0,
+            "Standard 档这条形状应发射 MUL/SAR 融合指令，否则本条断言失去意义"
+        );
+        reset_fused_plain();
+        compile_function_full(&func, true, true).expect("compile paranoid");
+        assert_eq!(
+            fused_plain_count(),
+            0,
+            "MUL/SAR 的融合形态在 Paranoid 档也必须回退（收益是立即数被加密）"
+        );
+    }
+}

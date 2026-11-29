@@ -38,6 +38,56 @@ thread_local! {
     static TRACE_END: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
+/// 融合形态回退时要复用的栈式算术算子。
+///
+/// 覆盖全部算术融合形态：`ADD`/`AND`/`XOR`/`INC`/`MUL`/`SAR`。
+///
+/// 注意 `MUL`/`SAR` 在这儿不是「有替身」才回退的——它们在字节码层没有等价式
+/// （`x * y` 只能拆成重复加法，`SAR` 不能用除法）。回退的收益是**立即数**：
+/// 融合指令把操作数明文写在指令里，回退后走 `emit_constant`，Paranoid 档会被
+/// `ValueCryptor` 加密成解密序列。规则统一成「Paranoid 档不发射任何算术融合指令」，
+/// 比逐个论证「这条值不值」更好维护。
+#[derive(Clone, Copy)]
+pub(crate) enum ArithOp {
+    Add,
+    Sub,
+    And,
+    Or,
+    Xor,
+    Inc,
+    Mul,
+    Sar,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// 测试用：融合算术形态**未回退**（真的作为融合指令发射）的次数。
+    ///
+    /// 线程局部——cargo 并行跑用例，全局 `AtomicU64` 会被兄弟用例的编译累加。
+    static FUSED_PLAIN: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// 测试用：读融合形态发射计数
+#[cfg(test)]
+pub(crate) fn fused_plain_count() -> u64 {
+    FUSED_PLAIN.with(|c| c.get())
+}
+
+/// 测试用：清零融合形态发射计数
+#[cfg(test)]
+pub(crate) fn reset_fused_plain() {
+    FUSED_PLAIN.with(|c| c.set(0));
+}
+
+#[cfg(test)]
+fn note_fused_plain() {
+    FUSED_PLAIN.with(|c| c.set(c.get() + 1));
+}
+
+/// 非测试构建：计数器不存在，此函数是空实现（零开销）
+#[cfg(not(test))]
+fn note_fused_plain() {}
+
 /// 清空指令流轨迹；每个函数编译开始时由 `compile_function_full` 调用。
 pub(crate) fn trace_reset() {
     TRACE.with(|t| t.borrow_mut().clear());
@@ -447,8 +497,16 @@ impl Compiler {
 
     /// Emit fused increment: `INC_REG <reg>`
     ///
-    /// Equivalent to `PUSH_REG r; INC; POP_REG r`.
+    /// Equivalent to `PUSH_REG r; INC; POP_REG r`（文档里早就写明了等价式，
+    /// Paranoid 档就按它回退，好让这次自增进入 `IncSubstitution`）。
     pub(crate) fn emit_inc_reg(&mut self, reg: u8) {
+        if self.use_fused_fallback() {
+            self.emit_push_reg(reg);
+            self.emit_inc();
+            self.emit_pop_reg(reg);
+            return;
+        }
+        note_fused_plain();
         self.emit_op(control::INC_REG);
         self.emit(reg);
     }
@@ -689,6 +747,59 @@ impl Compiler {
             ConstantSubstitution::emit_value(&mut self.bytecode, value, &encode);
             self.stack_effect(1);
         }
+    }
+
+    /// Paranoid 档是否把算术融合形态回退成栈式
+    ///
+    /// 单点开关：回退策略、A/B 实测、以及「将来某条指令找到廉价替身就放宽」都只改这里。
+    /// 判据是 `mba_enabled`（= Paranoid）而不是 `subst.is_enabled()`——Standard 档要性能，
+    /// 融合指令就是它的价格标签。
+    fn use_fused_fallback(&self) -> bool {
+        self.mba_enabled
+    }
+
+    /// 走一遍该算子的栈式发射（从而进入 MBA / Substitution）
+    fn emit_arith_op(&mut self, op: ArithOp) {
+        match op {
+            ArithOp::Add => self.emit_add(),
+            ArithOp::Sub => self.emit_sub(),
+            ArithOp::And => self.emit_and(),
+            ArithOp::Or => self.emit_or(),
+            ArithOp::Xor => self.emit_xor(),
+            ArithOp::Inc => self.emit_inc(),
+            ArithOp::Mul => self.emit_mul(),
+            ArithOp::Sar => self.emit_sar(),
+        }
+    }
+
+    /// Paranoid 档的融合形态回退：`dst = dst OP imm`
+    ///
+    /// 融合指令（`*_REG_IMM` / `*_REG_REG`）在字节码里带着明文的操作数与目标寄存器，
+    /// 顺着一条 `ADD_REG_IMM` 就能读出「这里加了 1」——它既不过 MBA 也不过
+    /// `Substitution`，是保护层里最大的一块盲区。
+    ///
+    /// 顺序有硬约束：**先压源寄存器，最后才写回目标寄存器**。目标常常同时是源
+    /// （`x = x + 1`），先写回会把还没读到的源覆盖掉。
+    fn emit_fused_fallback_imm(&mut self, reg: u8, imm: u32, op: ArithOp) {
+        self.emit_push_reg(reg);
+        // 立即数走 `emit_constant` 而不是 `emit_push_imm_raw`：Paranoid 档
+        // `ValueCryptor` 会把常量加密成解密序列，比原来融指令里那个明文 u32 更隐蔽。
+        // 回退是为了「不降安全缺口」，这里不能反过来把立即数裸着发出去。
+        self.emit_constant(u64::from(imm));
+        self.emit_arith_op(op);
+        self.emit_pop_reg(reg);
+    }
+
+    /// Paranoid 档的融合形态回退：`dst = a OP b`
+    ///
+    /// `dst` 可能与 `a`/`b` 相同，`a` 与 `b` 也可能相同——先压两个源再写回，
+    /// 三种重名情况都成立。`SUB` 的栈序必须是「先 a 后 b」（handler 弹 b 再弹 a，
+    /// 算 `a - b`）。
+    fn emit_fused_fallback_reg(&mut self, dst: u8, a: u8, b: u8, op: ArithOp) {
+        self.emit_push_reg(a);
+        self.emit_push_reg(b);
+        self.emit_arith_op(op);
+        self.emit_pop_reg(dst);
     }
 
     /// 压一个裸立即数（不加密、不拆分）
@@ -983,6 +1094,12 @@ impl Compiler {
 
     /// ADD_REG_IMM dst, imm:u32
     pub(crate) fn emit_add_reg_imm(&mut self, dst: u8, imm: u32) {
+        if self.use_fused_fallback() {
+            // Paranoid：融合形态回退——这条指令本来既不进 MBA 也不进替换
+            self.emit_fused_fallback_imm(dst, imm, ArithOp::Add);
+            return;
+        }
+        note_fused_plain();
         self.emit_op(control::ADD_REG_IMM);
         self.emit(dst);
         trace_operand(&imm.to_le_bytes());
@@ -991,6 +1108,11 @@ impl Compiler {
 
     /// ADD_REG_REG dst, a, b
     pub(crate) fn emit_add_reg_reg(&mut self, dst: u8, a: u8, b: u8) {
+        if self.use_fused_fallback() {
+            self.emit_fused_fallback_reg(dst, a, b, ArithOp::Add);
+            return;
+        }
+        note_fused_plain();
         self.emit_op(control::ADD_REG_REG);
         self.emit(dst);
         self.emit(a);
@@ -999,6 +1121,12 @@ impl Compiler {
 
     /// MUL_REG_IMM dst, imm:u32
     pub(crate) fn emit_mul_reg_imm(&mut self, dst: u8, imm: u32) {
+        if self.use_fused_fallback() {
+            // MUL 没有字节码替身，但回退能让乘数走 ValueCryptor 加密
+            self.emit_fused_fallback_imm(dst, imm, ArithOp::Mul);
+            return;
+        }
+        note_fused_plain();
         self.emit_op(control::MUL_REG_IMM);
         self.emit(dst);
         trace_operand(&imm.to_le_bytes());
@@ -1007,6 +1135,11 @@ impl Compiler {
 
     /// MUL_REG_REG dst, a, b
     pub(crate) fn emit_mul_reg_reg(&mut self, dst: u8, a: u8, b: u8) {
+        if self.use_fused_fallback() {
+            self.emit_fused_fallback_reg(dst, a, b, ArithOp::Mul);
+            return;
+        }
+        note_fused_plain();
         self.emit_op(control::MUL_REG_REG);
         self.emit(dst);
         self.emit(a);
@@ -1014,6 +1147,11 @@ impl Compiler {
     }
 
     pub(crate) fn emit_xor_reg_reg(&mut self, dst: u8, a: u8, b: u8) {
+        if self.use_fused_fallback() {
+            self.emit_fused_fallback_reg(dst, a, b, ArithOp::Xor);
+            return;
+        }
+        note_fused_plain();
         self.emit_op(control::XOR_REG_REG);
         self.emit(dst);
         self.emit(a);
@@ -1021,6 +1159,11 @@ impl Compiler {
     }
 
     pub(crate) fn emit_and_reg_reg(&mut self, dst: u8, a: u8, b: u8) {
+        if self.use_fused_fallback() {
+            self.emit_fused_fallback_reg(dst, a, b, ArithOp::And);
+            return;
+        }
+        note_fused_plain();
         self.emit_op(control::AND_REG_REG);
         self.emit(dst);
         self.emit(a);
@@ -1028,6 +1171,11 @@ impl Compiler {
     }
 
     pub(crate) fn emit_and_reg_imm(&mut self, reg: u8, imm: u32) {
+        if self.use_fused_fallback() {
+            self.emit_fused_fallback_imm(reg, imm, ArithOp::And);
+            return;
+        }
+        note_fused_plain();
         self.emit_op(control::AND_REG_IMM);
         self.emit(reg);
         for b in imm.to_le_bytes() {
@@ -1036,6 +1184,11 @@ impl Compiler {
     }
 
     pub(crate) fn emit_xor_reg_imm(&mut self, reg: u8, imm: u32) {
+        if self.use_fused_fallback() {
+            self.emit_fused_fallback_imm(reg, imm, ArithOp::Xor);
+            return;
+        }
+        note_fused_plain();
         self.emit_op(control::XOR_REG_IMM);
         self.emit(reg);
         for b in imm.to_le_bytes() {
@@ -1044,7 +1197,7 @@ impl Compiler {
     }
 
     pub(crate) fn emit_shr_reg_imm(&mut self, reg: u8, imm: u32) {
-        if self.mba_enabled {
+        if self.use_fused_fallback() {
             // Paranoid：字节码里不许出现 SHR（含融合形态）。回退成
             // 「读寄存器 → 强制替换形态 → 写回」：4 条指令换掉 1 条融合指令，
             // 代价按等级支付（Paranoid 本来就是最贵的一档）。
@@ -1055,6 +1208,7 @@ impl Compiler {
             self.emit_pop_reg(reg);
             return;
         }
+        note_fused_plain();
         self.emit_op(control::SHR_REG_IMM);
         self.emit(reg);
         for b in imm.to_le_bytes() {
@@ -1063,6 +1217,13 @@ impl Compiler {
     }
 
     pub(crate) fn emit_sar_reg_imm(&mut self, reg: u8, imm: u32) {
+        if self.use_fused_fallback() {
+            // SAR 没有字节码替身（IDIV 向零截断 ≠ SAR 向下取整），但回退能让
+            // 移位量走 ValueCryptor 加密，而不是明文写在指令里。
+            self.emit_fused_fallback_imm(reg, imm, ArithOp::Sar);
+            return;
+        }
+        note_fused_plain();
         self.emit_op(control::SAR_REG_IMM);
         self.emit(reg);
         for b in imm.to_le_bytes() {
