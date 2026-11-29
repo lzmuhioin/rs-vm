@@ -276,7 +276,8 @@ mod tests {
         let mut c = Compiler::with_options(false, false);
         c.stack_check = true;
         c.mark_label("loop_head");
-        c.emit_push_reg(0); // 故意多压一格
+        let r = c.claim_slot(); // 用合法槽：emit_reg 有编译期槽位审计
+        c.emit_push_reg(r); // 故意多压一格
         c.emit_jump(control::JMP, "loop_head");
 
         let fault = c.stack_fault.clone().expect("回边深度 +1 必须被记下来");
@@ -291,7 +292,8 @@ mod tests {
         let mut c = Compiler::with_options(false, false);
         c.stack_check = true;
         c.mark_label("loop_head");
-        c.emit_push_reg(0);
+        let r = c.claim_slot();
+        c.emit_push_reg(r);
         c.emit_drop();
         c.emit_jump(control::JMP, "loop_head");
 

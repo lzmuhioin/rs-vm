@@ -244,6 +244,12 @@ pub struct Compiler {
     pub(crate) loop_stack: Vec<LoopContext>,
     /// Opcode encoding table
     pub(crate) opcode_table: OpcodeTable,
+    /// 已发放过的寄存器槽（变量 + 表达式临时）。
+    ///
+    /// 只用于**编译期审计**：`emit_reg` 只允许发射这里登记过的槽或保留池（>=248）。
+    /// 存在的意义：有些层会绕开 `emit_reg` 直接往字节码里写寄存器操作数（MBA 就干过，
+    /// 写原始 254/255 被运行时解码成别的槽，撞上活变量 → 某些 seed 下静默错值）。
+    pub(crate) allocated: std::cell::Cell<[bool; 256]>,
     /// MBA transformer
     pub(crate) mba: MbaTransformer,
     /// Enable MBA transformations
@@ -319,6 +325,7 @@ impl Compiler {
             label_counter: 0,
             loop_stack: Vec::new(),
             opcode_table: crate::crypto::get_opcode_table(),
+            allocated: std::cell::Cell::new([false; 256]),
             mba: MbaTransformer::new(seed),
             mba_enabled,
             subst: Substitution::new(seed, substitution_enabled),
@@ -493,7 +500,11 @@ impl Compiler {
     /// 序号 -> 真实槽号
     #[inline]
     pub(crate) fn slot_for(&self, idx: u8) -> u8 {
-        self.slot_perm[idx as usize]
+        let slot = self.slot_perm[idx as usize];
+        let mut a = self.allocated.get();
+        a[slot as usize] = true;
+        self.allocated.set(a);
+        slot
     }
 
     /// 领一个变量槽：`next_local_reg` 只当序号用，真实槽号来自本函数置换
@@ -1138,5 +1149,26 @@ mod finalize_halt_tests {
             Some(halt_encoded),
             "末字节必须是编码后的 HALT，而不是恰好等于 HALT 值的操作数"
         );
+    }
+    /// 编译期槽位审计：**未发放的槽必须被拦住**。
+    ///
+    /// 这类错误在运行时表现为「某些 seed 下静默错值」（槽位是 per-function 置换，
+    /// 撞没撞上活变量取决于 seed），所以只能在编译期拦。判据用 should_panic：
+    /// `emit_reg` 的断言在测试（debug）构建里必然生效。
+    #[test]
+    #[should_panic(expected = "从未发放的槽")]
+    fn emit_reg_rejects_unclaimed_slot() {
+        let mut c = Compiler::with_options(false, false);
+        c.emit_push_reg(7); // 7 号槽没人发过
+    }
+
+    /// 反向：已发放的槽与保留池（248..=255）必须放行，否则审计就是误报机器。
+    #[test]
+    fn emit_reg_accepts_claimed_and_reserved_slots() {
+        let mut c = Compiler::with_options(false, false);
+        let claimed = c.claim_slot();
+        c.emit_push_reg(claimed);
+        c.emit_push_reg(250); // 表达式临时池
+        c.emit_pop_reg(255); // MBA 草稿
     }
 }

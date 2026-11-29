@@ -757,7 +757,23 @@ impl Compiler {
     /// 所有写出寄存器的地方都必须走这里。直接写槽号会让那一处退化成明文，
     /// 而运行时照常按解码表去读——结果是静默错值，不是编译错误。
     fn emit_reg(&mut self, reg: u8) {
+        // 编译期槽位审计：只允许发射「发放过的槽」或保留池 248..=255。
+        // 这条能挡住「临时寄存器借了变量区序号」「拼错槽号」这类静默撞号；
+        // 它挡不住绕过 emit_reg 直接写字节的层（MBA 曾经如此），
+        // 那一类由各自的单测兜底（见 mba::tests::mba_register_operands_are_encoded）。
+        debug_assert!(
+            reg >= 248 || self.allocated.get()[reg as usize],
+            "emit_reg 发射了从未发放的槽 {reg}：变量/临时槽都必须经 claim_slot/slot_for 取得",
+        );
         let encoded = crate::crypto::encode_reg(reg);
+        self.emit(encoded);
+    }
+
+    /// 逐字节套寄存器置换表写入**非槽号**的数据（如 NATIVE_READ_REG 的 u16 偏移）。
+    ///
+    /// 和 `emit_reg` 分开：偏移量的字节可以是 0..=255 任意值，不能当槽号审计。
+    fn emit_encoded_byte(&mut self, byte: u8) {
+        let encoded = crate::crypto::encode_reg(byte);
         self.emit(encoded);
     }
 
@@ -768,7 +784,7 @@ impl Compiler {
     /// 攻击者只知道集合、不知道对应。
     fn emit_encoded_offset(&mut self, offset: u16) {
         for byte in offset.to_le_bytes() {
-            self.emit_reg(byte);
+            self.emit_encoded_byte(byte);
         }
     }
 
