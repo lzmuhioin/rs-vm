@@ -105,14 +105,15 @@ pub use smc::{SmcConfig, execute_smc, execute_smc_with_natives, encrypt_bytecode
 /// 一旦被吞掉，反调试就退化成可选的装饰。这里 `abort()` 不给任何 unwinding 钩子机会。
 /// `no_std` 没有 `abort`，用不返回的死循环兜底（同样吞不掉）。
 ///
-/// 参数 `code` 是错误码标签（如 `"E04"`），只在 debug 构建 + `AEGIS_FATAL_TRACE=1` 时
-/// 打印到 stderr；release 产物里不引用任何字符串，不引入可被搜索的特征串。
+/// 参数 `code` 是错误码标签（如 `"E04"`）。**debug 构建无条件打印**：`abort()` 之后
+/// 进程直接没了，没有第二次机会去问「是哪个错误码」；release 产物里不引用任何字符串，
+/// 不引入可被搜索的特征串。
 #[inline(never)]
 #[cold]
 pub fn fatal(code: &'static str) -> ! {
     #[cfg(all(debug_assertions, feature = "std"))]
-    if std::env::var_os("AEGIS_FATAL_TRACE").is_some() {
-        eprintln!("FATAL {code}");
+    {
+        eprintln!("aegis_vm: fatal {code}（fail-closed abort）");
     }
     #[cfg(feature = "std")]
     {
