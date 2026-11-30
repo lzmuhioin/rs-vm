@@ -99,6 +99,35 @@ pub use integrity::{IntegrityTable, IntegrityError, StaticIntegrity, RegionInfo,
 pub use engine::execute_verified;
 pub use smc::{SmcConfig, execute_smc, execute_smc_with_natives, encrypt_bytecode, decrypt_bytecode};
 
+/// fail-closed 终止：给**没有 `Result` 可返**的路径用（`#[vm_protect]` 生成的函数就是）。
+///
+/// 为什么不是 `panic!`：下游 crate 可以 `catch_unwind`、也可以把 panic 策略设成 unwind，
+/// 一旦被吞掉，反调试就退化成可选的装饰。这里 `abort()` 不给任何 unwinding 钩子机会。
+/// `no_std` 没有 `abort`，用不返回的死循环兜底（同样吞不掉）。
+///
+/// 参数 `code` 是错误码标签（如 `"E04"`），只在 debug 构建 + `AEGIS_FATAL_TRACE=1` 时
+/// 打印到 stderr；release 产物里不引用任何字符串，不引入可被搜索的特征串。
+#[inline(never)]
+#[cold]
+pub fn fatal(code: &'static str) -> ! {
+    #[cfg(all(debug_assertions, feature = "std"))]
+    if std::env::var_os("AEGIS_FATAL_TRACE").is_some() {
+        eprintln!("FATAL {code}");
+    }
+    #[cfg(feature = "std")]
+    {
+        let _ = code;
+        std::process::abort()
+    }
+    #[cfg(not(feature = "std"))]
+    {
+        let _ = code;
+        loop {
+            core::hint::spin_loop();
+        }
+    }
+}
+
 /// Build-time generated configuration
 pub mod build_config {
     include!(concat!(env!("OUT_DIR"), "/build_config.rs"));

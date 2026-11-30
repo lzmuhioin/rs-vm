@@ -72,23 +72,38 @@ fn operands(base: u8, code: &[u8], mut p: usize) -> String {
     out
 }
 
-/// 把整段字节码按指令切开，打印 `ip / base / 助记符 / 操作数`。
-///
-/// 遇到无法识别的指令按「无操作数」处理并继续，保证任何输入都不会卡住。
+/// 一条反汇编项。`disassemble` 打印它，用例断言它。
 #[cfg(all(debug_assertions, feature = "std"))]
-pub fn disassemble(code: &[u8]) {
+struct Decoded {
+    /// 指令起点（字节偏移）
+    start: usize,
+    /// 还原后的 base opcode
+    base: u8,
+    /// 操作数解码串
+    ops: String,
+    /// `NOP_N` 跳过的填充字节数（其它指令为 0）
+    padding: usize,
+}
+
+/// 把字节码切成反汇编项。**纯函数**，不打印，便于用例断言。
+///
+/// 关键一点：`NOP_N` 的 count 个字节是填充，运行时 `handle_nop_n` 直接 `ip += count`
+/// 跨过，线性反汇编必须同样跳过——否则会把填充里的随机字节解成「看起来完全合理的
+/// 假指令」（实测把 0x44 印成 `HASH_CHECK`，而 `AEGIS_TRACEALL` 证明它从未执行）。
+#[cfg(all(debug_assertions, feature = "std"))]
+fn decode_instructions(code: &[u8]) -> Vec<Decoded> {
     use crate::build_config::OPCODE_DECODE;
 
-    eprintln!("BC len={} 字节", code.len());
+    let mut out = Vec::new();
     let mut ip = 0usize;
     while ip < code.len() {
         let start = ip;
-        let raw = code[ip];
-        let base = OPCODE_DECODE[raw as usize];
+        let base = OPCODE_DECODE[code[ip] as usize];
         ip += 1;
-        let mut after = ip;
-        // 先按形状推进，再打印（打印用推进后的 ip 之前的字节）
         let ops = operands(base, code, ip);
+
+        // 先按 operand_spec 推进
+        let mut after = ip;
         if let Some(spec) = crate::opcodes::operand_spec(base) {
             for ch in spec.chars() {
                 let w = if ch == 'r' {
@@ -102,16 +117,51 @@ pub fn disassemble(code: &[u8]) {
                 after += w;
             }
         }
-        eprintln!(
-            "BC {start:04X} base={base:02X} {:<22}{ops}",
-            crate::opcodes::opcode_name(base)
-        );
+
+        // 再跳过 NOP_N 的填充区（越界就截到末尾，反汇编不能自己越界）
+        let mut padding = 0usize;
+        if base == crate::opcodes::special::NOP_N {
+            let count = code.get(start + 1).copied().unwrap_or(0) as usize;
+            padding = count.min(code.len().saturating_sub(after));
+            after += padding;
+        }
+
+        out.push(Decoded {
+            start,
+            base,
+            ops,
+            padding,
+        });
+
         // 只要「相对本条起点」有推进就继续；无操作数指令的 after == 本条起点+1，
         // 不能用 after <= ip 判（那会把所有无操作数指令都当卡死）。
         if after <= start {
             break;
         }
         ip = after;
+    }
+    out
+}
+
+/// 把整段字节码按指令切开，打印 `ip / base / 助记符 / 操作数`。
+///
+/// 遇到无法识别的指令按「无操作数」处理并继续，保证任何输入都不会卡住。
+#[cfg(all(debug_assertions, feature = "std"))]
+pub fn disassemble(code: &[u8]) {
+    eprintln!("BC len={} 字节", code.len());
+    for d in decode_instructions(code) {
+        let pad = if d.padding > 0 {
+            format!("  ; 填充 {} 字节", d.padding)
+        } else {
+            String::new()
+        };
+        eprintln!(
+            "BC {:04X} base={:02X} {:<22}{}{pad}",
+            d.start,
+            d.base,
+            crate::opcodes::opcode_name(d.base),
+            d.ops
+        );
     }
 }
 
@@ -124,6 +174,33 @@ mod tests {
     fn disassemble_terminates_on_arbitrary_bytes() {
         disassemble(&[0x00, 0xFF, 0x12, 0x34, 0x56]);
         disassemble(&[]);
+    }
+
+    /// `NOP_N` 后面的 count 个字节是**填充**，运行时 `handle_nop_n` 直接 `ip += count` 跨过。
+    /// 线性反汇编若把它们当指令，就会解出「看起来完全合理的假指令」（实测把填充里的
+    /// 0x44 印成 `HASH_CHECK`，而 `AEGIS_TRACEALL` 证明它从未执行）。
+    #[test]
+    fn nop_n_padding_is_skipped() {
+        let enc = |op: u8| crate::build_config::OPCODE_ENCODE[op as usize];
+        let code = [
+            enc(crate::opcodes::special::NOP_N),
+            3,
+            0x44,
+            0x44,
+            0x44,
+            enc(crate::opcodes::exec::HALT),
+        ];
+        let items = decode_instructions(&code);
+        let got: Vec<(usize, u8)> = items.iter().map(|d| (d.start, d.base)).collect();
+        assert_eq!(
+            got,
+            vec![
+                (0, crate::opcodes::special::NOP_N),
+                (5, crate::opcodes::exec::HALT)
+            ],
+            "填充字节被当成指令解码了"
+        );
+        assert_eq!(items[0].padding, 3, "没有记录跳过的填充字节数");
     }
 
     /// 操作数解码：寄存器取本构建的 REG_DECODE，字面量按宽度小端拼。

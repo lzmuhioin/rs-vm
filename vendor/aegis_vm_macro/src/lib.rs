@@ -405,12 +405,23 @@ pub fn vm_protect(attr: TokenStream, item: TokenStream) -> TokenStream {
                         static DECRYPTED: aegis_vm::SpinOnce<aegis_vm::StdVec<u8>> = aegis_vm::SpinOnce::new();
 
                         let bytecode = DECRYPTED.call_once(|| {
-                            __aegis_decrypt().expect("E02")
+                            // fail-closed：解密/校验失败必须终止进程，不能用 panic
+                            // （下游 crate 的 catch_unwind 会把它吞掉）。见
+                            // docs/adr/accepted/2026-11-29-anti-debug-hardening.md
+                            match __aegis_decrypt() {
+                                Ok(v) => v,
+                                Err(_) => aegis_vm::fatal("E02"),
+                            }
                         });
 
                         let input_buffer: aegis_vm::StdVec<u8> = { #input_prep };
 
-                        let result = #execute_call.expect("E04");
+                        // fail-closed：反调试/完整性/执行错误一律终止进程（abort），
+                        // 不走 panic —— 理由同上面的 E02。
+                        let result = match #execute_call {
+                            Ok(v) => v,
+                            Err(_) => aegis_vm::fatal("E04"),
+                        };
 
                         #output_extract
                     }

@@ -1,8 +1,9 @@
 # 决策记录: 反调试加固——运行时动态检测接入 + 静态注入修复
 
-Status: accepted — M1–M5 全部落地：Linux 运行时探测（`src/antidebug.rs`）、宏侧 emit 期注入
-（`compiler/inject.rs`）、执行期区域抽查（`execute_with_native_table_verified`），
-macro 0.2.52 → **0.2.54**。未做与偏差见「后果」。
+Status: accepted — M1–M6 全部落地：Linux 运行时探测（`src/antidebug.rs`）、宏侧 emit 期注入
+（`compiler/inject.rs`）、执行期区域抽查（`execute_with_native_table_verified`）、
+宏路径 fail-closed 终止（`aegis_vm::fatal` → `abort`）、`diag` 反汇编失步修复，
+macro 0.2.52 → **0.2.55**。未做与偏差见「后果」。
 
 ## 问题
 
@@ -147,9 +148,11 @@ README 记的是「`anti_analysis` 因跳转偏移重算而停用」，措辞让
 
 - **API 路径**（用户自己调 `execute*`）：返回 `Err(DebuggerDetected)`，不 abort —— 调用方
   可以选择上报/退出，可测试。
-- **宏路径**（`#[vm_protect]` 生成的函数没有 `Result`）：当前是 `.expect("E04")`，
-  即 fail-closed 的 panic（unwind）。决策里的 `std::process::abort()` **未落地**，
-  原因与影响见「后果 → 与决策的偏差」。
+- **宏路径**（`#[vm_protect]` 生成的函数没有 `Result`）：显式 `aegis_vm::fatal(code)` ——
+  `std` 下 `std::process::abort()`，`no_std` 下不返回的死循环（`core::hint::spin_loop`）。
+  **不用 `panic!`**：下游 crate 可以 `catch_unwind`，也可以把 panic 策略设成 unwind，
+  一旦被吞掉，反调试就退化成可选的装饰。生成代码里解密失败走 `fatal("E02")`、
+  执行/完整性/反调试错误走 `fatal("E04")`。
 
 **逃生阀**：只有 `debug_assertions` 构建认 `AEGIS_NO_ANTIDEBUG=1`；release 构建不认
 （否则一行环境变量即可关掉全部反调试，等于没做）。`diag` 的 `AEGIS_BC/AEGIS_TRACEALL`
@@ -190,6 +193,11 @@ README 记的是「`anti_analysis` 因跳转偏移重算而停用」，措辞让
 - **M5** 执行期区域抽查，macro 0.2.54：`src/integrity.rs::sample` / `sample_periodic`、
   `VmState.integrity`、`execute_with_native_table_verified`；SMC 的
   `with_code_and_state` 一并携带抽样表，避免换 code 后静默关掉。
+- **M6** fail-closed 终止 + 观测工具修正，macro 0.2.55：
+  - `aegis_vm::fatal(code)`（`std` → `std::process::abort()`，`no_std` → 死循环），
+    宏把 `.expect("E02"/"E04")` 换成 `match { Err(_) => fatal(..) }`；
+  - `src/diag.rs` 的 `decode_instructions` 在 `NOP_N` 之后跳过 `count` 个填充字节
+    （此前会把填充字节解成「看起来完全合理的假指令」），`disassemble` 改为打印其输出。
 
 ### 验收结果（全部实测）
 
@@ -201,6 +209,8 @@ README 记的是「`anti_analysis` 因跳转偏移重算而停用」，措辞让
 | 多 seed（注入形状） | `if_conditions` / `loops` / `encrypted_execution` 各 3 seed → 9/9 |
 | 区域抽查 | `tests/integrity_sampling.rs` 4 条：干净长跑不误报、执行期篡改被抓、短于周期不采样（已知窗口）、真实 paranoid 长循环 8 万条指令；3 seed 通过 |
 | 死块从未执行 | `AEGIS_TRACEALL` 跑 `paranoid_arithmetic`：`HALT_ERR` 执行 0 次 |
+| 宏路径 fail-closed | `tests/fatal_abort.rs`：子进程跑 `fatal()` → `SIGABRT(6)`；跑一个必然触发 `MaxInstructionsExceeded` 的 `#[vm_protect]` 函数 → 同样 `SIGABRT(6)`（panic 会是 exit 101，两者不会混淆） |
+| 反汇编不再失步 | `src/diag.rs` 单测 `nop_n_padding_is_skipped`；`AEGIS_BC=1` 跑 `paranoid_arithmetic` 输出 `NOP_N #4 ; 填充 4 字节`，不再出现假的 `HASH_CHECK`/`TIMING_CHECK` |
 | wasm | `--no-default-features --features whitebox_lite` 通过，产物 `antidebug` 符号 0、`TracerPid` 字符串 0 |
 | 门禁 | `./scripts/check.sh` 全绿；`validate_adr.py` / `check-docs.py` 通过 |
 
@@ -225,21 +235,13 @@ README 记的是「`anti_analysis` 因跳转偏移重算而停用」，措辞让
   `short_execution_below_period_is_not_sampled` 钉住「周期没被偷偷改小」。
 - **`TIMING_CHECK` 仍不发射**：P3 时序项只做了基线测量，没有接线；handler 与错误码
   （`TimingAnomaly = 8`）保留但无发射点。
-- **`src/diag.rs` 的 `NOP_N` 反汇编失步未修**：`AEGIS_BC=1` 仍会把填充区字节解成指令
-  （本次侦察被它误导过一次：把 0x44 印成 `HASH_CHECK`，而 trace 证明从未执行）。
-  判据因此固定为「只看 `AEGIS_TRACEALL` 的执行轨迹」。
 - **M0 基线②（墙钟）未做**：只有指令数与 `call_overhead` 的实测，没有端到端墙钟对照。
 - **平台**：Linux only（其它平台编译期空实现）；Windows/macOS 未做。
 
-### 与决策的偏差
+### 事实更正（相对初稿）
 
-- **宏路径的 `abort()` 未落地**：`#[vm_protect]` 生成的代码仍是 `.expect("E04")`，
-  即失败走 panic（unwind）而不是 `std::process::abort()`。影响：`#[vm_protect]` 函数被
-  检测到调试器时会不会 unwind，取决于下游 crate 的 panic 策略——`catch_unwind` 能吞掉它。
-  记为待办：加一个 `aegis_vm::fatal(code)`（std 下 `abort()`，no_std 下死循环），
-  由宏统一调用。
-- **`DebuggerDetected` 码值是 21 而不是 9**：9 已被 `MaxInstructionsExceeded` 之外的历史
-  码段占用，实际取的是 `VmError` 末尾的下一号（21）。
+- **`DebuggerDetected` 码值是 21 而不是初稿写的 9**：9 属历史码段，实际取 `VmError` 末尾
+  的下一号（21）。
 
 ### 待决（已拍板）
 
@@ -259,5 +261,6 @@ README 记的是「`anti_analysis` 因跳转偏移重算而停用」，措辞让
   回滚必须两端一起回。
 - **明确放弃**：Windows/macOS（待决）、`int3` 自陷、内核级对抗、DR 寄存器检测（不可行）、
   attach 在首次探测之前的场景。
-- **观测手段自身不可信**：`diag` 反汇编失步未修，任何「产物里有某条保护指令」的结论
-  只能来自 `AEGIS_TRACEALL`；两者冲突以轨迹为准。
+- **观测手段自身要能自证**：`diag` 的反汇编失步已修（`NOP_N` 填充不再被当成指令），
+  但判据仍应优先用 `AEGIS_TRACEALL` 的**执行**轨迹——它记录的是真实执行，不受布局影响；
+  两者冲突时以轨迹为准。
