@@ -91,6 +91,10 @@ pub fn handle_timing_check(state: &mut VmState) -> VmResult<()> {
     }
     let delta_ns = now.saturating_sub(state.last_timing_ns);
     if delta_ns > MAX_DELTA_NS {
+        // `antidebug` 特性可以关掉（wasm/no_std 构建就是 `whitebox_lite` 单特性）：
+        // 那时候「软信号」这个消费者根本不存在，时钟也没有（`current_time_ns` 恒 0，
+        // 上面就早退了），所以这里必须跟着特性一起消掉，否则 wasm 构建编不过。
+        #[cfg(feature = "antidebug")]
         crate::antidebug::note_timing_anomaly();
     }
     // 无论是否异常都刷新：否则一次超时会让后面每次调用都「看起来超时」。
@@ -98,7 +102,12 @@ pub fn handle_timing_check(state: &mut VmState) -> VmResult<()> {
     Ok(())
 }
 
-#[cfg(all(test, feature = "std", not(feature = "vm_debug")))]
+#[cfg(all(
+    test,
+    feature = "std",
+    feature = "antidebug",
+    not(feature = "vm_debug")
+))]
 mod tests {
     use super::*;
 

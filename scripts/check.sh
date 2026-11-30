@@ -45,6 +45,20 @@ if [ "$docs_only" -eq 0 ]; then
   cargo test --quiet
   echo "== cargo test（vendor/aegis_vm_macro 编译器单测）=="
   (cd vendor/aegis_vm_macro && cargo test --quiet)
+
+  # CI 有独立的 async_vm / wasm 两个 job。这两条以前只在 CI 上跑，本地门禁看不见：
+  # 结果 `antidebug` 特性关掉后 `crate::antidebug` 编不过，本地全绿、CI 红（46353507680）。
+  echo "== cargo test --features async_vm（CI 的 async_vm job）=="
+  cargo test --quiet --features async_vm
+
+  echo "== cargo build --target wasm32-unknown-unknown（no_std，CI 的 wasm job）=="
+  if rustup target list --installed 2>/dev/null | grep -qx wasm32-unknown-unknown; then
+    cargo build --quiet --target wasm32-unknown-unknown \
+      --no-default-features --features whitebox_lite
+  else
+    echo "!! SKIP: 未安装 wasm32-unknown-unknown（rustup target add wasm32-unknown-unknown）"
+    echo "!! 跳过不等于通过：CI 的 wasm job 会真跑这一条"
+  fi
 fi
 
 echo "== 文档门禁 =="
