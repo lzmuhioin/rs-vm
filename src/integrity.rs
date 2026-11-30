@@ -24,9 +24,23 @@ use alloc::vec::Vec;
 
 use crate::build_config::{FNV_BASIS_64, FNV_PRIME_64};
 
-/// Default region size (64 bytes)
+/// 默认区域大小（64 字节）
 /// Smaller = more granular detection, larger = less overhead
 pub const DEFAULT_REGION_SIZE: usize = 64;
+
+/// 抽样周期：每执行多少条指令抽查一个区域。
+///
+/// 为什么是这个量级：一次 64 字节 FNV 约 100–200 ns，而一条 VM 指令约 5.7 ns；
+/// 1024 条指令付一次 ≈ 0.2 ns/条（≈3%），再密就不值。为什么固定而不按 seed 派生：
+/// 周期本身藏不住（改大改小对攻击者的收益一样），而按 seed 派生要在每次调用里重建
+/// build seed（≈100 ns/次，微函数直接翻倍）。区域**轮转**已经让「改哪块」不可预测。
+pub const SAMPLE_EVERY: u64 = 1024;
+
+// 执行循环用 `count & (SAMPLE_EVERY - 1)` 判周期，不是 2 的幂就等于换了一个采样判据。
+const _: () = assert!(
+    SAMPLE_EVERY.is_power_of_two(),
+    "SAMPLE_EVERY 必须是 2 的幂：热路径靠位与判周期"
+);
 
 /// Maximum number of regions to check
 pub const MAX_REGIONS: usize = 256;
@@ -215,6 +229,60 @@ impl StaticIntegrity {
 
         Ok(())
     }
+
+    /// 抽查一个区域（`tick` 通常取 `instruction_count / SAMPLE_EVERY`）。
+    ///
+    /// 与 `verify` 的区别：只算**一个**区域的哈希（64 字节），代价 ≈150 ns，
+    /// 可以在执行循环里周期性调用；区域按 `tick % regions.len()` 轮转，
+    /// 最坏情况「改一块」在 `regions.len() × SAMPLE_EVERY` 条指令内被发现。
+    ///
+    /// 每次都顺带核对「表的末尾 == 字节码末尾」：否则攻击者可以在尾部追加字节，
+    /// 抽样只会翻到旧的区域，永远看不见新增内容。
+    pub fn sample(&self, bytecode: &[u8], tick: u64) -> Result<(), IntegrityError> {
+        let n = self.regions.len();
+        if n == 0 {
+            // 空表只接受空字节码（与 verify 同口径）
+            return if bytecode.is_empty() {
+                Ok(())
+            } else {
+                Err(IntegrityError::SizeMismatch {
+                    expected: 0,
+                    actual: bytecode.len(),
+                })
+            };
+        }
+
+        let covered = self.regions[n - 1].end as usize;
+        if covered != bytecode.len() {
+            return Err(IntegrityError::SizeMismatch {
+                expected: covered,
+                actual: bytecode.len(),
+            });
+        }
+
+        let idx = (tick % n as u64) as usize;
+        let region = &self.regions[idx];
+        let start = region.start as usize;
+        let end = region.end as usize;
+        if end > bytecode.len() || start > end {
+            return Err(IntegrityError::SizeMismatch {
+                expected: end,
+                actual: bytecode.len(),
+            });
+        }
+
+        let actual_hash = fnv1a_hash(&bytecode[start..end]);
+        if actual_hash != region.hash {
+            return Err(IntegrityError::RegionTampered {
+                region_index: idx,
+                start,
+                end,
+                expected_hash: region.hash,
+                actual_hash,
+            });
+        }
+        Ok(())
+    }
 }
 
 /// Integrity check error
@@ -258,6 +326,29 @@ impl core::fmt::Display for IntegrityError {
 
 #[cfg(feature = "std")]
 impl std::error::Error for IntegrityError {}
+
+/// 执行循环里每 `SAMPLE_EVERY` 条指令调一次：抽查一个区域。
+///
+/// 调用点自己做 `instruction_count & (SAMPLE_EVERY - 1) == 0` 的门（一次位与），
+/// 这里只处理「有没有表」和「表说什么」，所以热路径上不存在的表只付一次分支。
+#[inline]
+pub fn sample_periodic(state: &crate::state::VmState<'_>) -> crate::error::VmResult<()> {
+    let Some(table) = state.integrity else {
+        return Ok(());
+    };
+    match table.sample(state.code, state.instruction_count / SAMPLE_EVERY) {
+        Ok(()) => Ok(()),
+        Err(err) => {
+            // 区域号只在 debug + 显式开关下打日志：产物错误码恒为 IntegrityFailed。
+            #[cfg(all(debug_assertions, feature = "std"))]
+            if std::env::var_os("AEGIS_INTEGRITY_TRACE").is_some() {
+                eprintln!("INTEGRITY {err}");
+            }
+            let _ = err;
+            Err(crate::error::VmError::IntegrityFailed)
+        }
+    }
+}
 
 /// FNV-1a hash using build-specific constants
 /// This makes the hash function polymorphic per build

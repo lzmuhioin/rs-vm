@@ -61,6 +61,10 @@ pub async fn run_async_with_native_table(state: &mut VmState<'_>) -> VmResult<()
         // 长时执行期间的反调试复检（每 INSTR_PERIOD 条指令一次，成本一次位与）。
         #[cfg(feature = "antidebug")]
         crate::antidebug::guard_periodic(state.instruction_count)?;
+        // 区域抽样（仅当调用方传了表）：每 SAMPLE_EVERY 条指令抽查一个 64 字节区域。
+        if state.instruction_count & (crate::integrity::SAMPLE_EVERY - 1) == 0 {
+            crate::integrity::sample_periodic(state)?;
+        }
 
         let opcode = state.read_u8()?;
         dispatch_indirect(state, opcode, empty_registry)?;
@@ -104,6 +108,10 @@ pub async fn run_async_with_natives(
         // 长时执行期间的反调试复检（每 INSTR_PERIOD 条指令一次，成本一次位与）。
         #[cfg(feature = "antidebug")]
         crate::antidebug::guard_periodic(state.instruction_count)?;
+        // 区域抽样（仅当调用方传了表）：每 SAMPLE_EVERY 条指令抽查一个 64 字节区域。
+        if state.instruction_count & (crate::integrity::SAMPLE_EVERY - 1) == 0 {
+            crate::integrity::sample_periodic(state)?;
+        }
 
         // Fetch opcode
         let opcode = state.read_u8()?;

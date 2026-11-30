@@ -305,7 +305,7 @@ pub fn vm_protect(attr: TokenStream, item: TokenStream) -> TokenStream {
             // 循环在 call_once 之外，等于每次调用都全量重算；panic 可被 catch_unwind 吞掉；
             // 错误串还把「第几个 64 字节区域被改」直接告诉分析者。
             // 现在只生成表，校验在 __aegis_decrypt()（call_once 内）调运行时做一次。
-            let (regions_static, integrity_verify) = if protection_level == ProtectionLevel::Paranoid {
+            let (regions_static, integrity_verify, execute_call) = if protection_level == ProtectionLevel::Paranoid {
                 let integrity_data = integrity::IntegrityData::compute_default(&bytecode);
                 let num_regions = integrity_data.regions.len();
                 let region_entries: Vec<_> = integrity_data
@@ -332,9 +332,22 @@ pub fn vm_protect(attr: TokenStream, item: TokenStream) -> TokenStream {
                         }
                     }
                 };
-                (regions, verify)
+                (regions, verify, quote! {
+                    aegis_vm::execute_with_native_table_verified(
+                        bytecode,
+                        &input_buffer,
+                        &__native_table,
+                        aegis_vm::StaticIntegrity::new(&REGIONS, 64),
+                    )
+                })
             } else {
-                (quote! {}, quote! {})
+                (
+                    quote! {},
+                    quote! {},
+                    quote! {
+                        aegis_vm::execute_with_native_table(bytecode, &input_buffer, &__native_table)
+                    },
+                )
             };
 
             // Generate code that works in both std and no_std environments
@@ -397,8 +410,7 @@ pub fn vm_protect(attr: TokenStream, item: TokenStream) -> TokenStream {
 
                         let input_buffer: aegis_vm::StdVec<u8> = { #input_prep };
 
-                        let result = aegis_vm::execute_with_native_table(bytecode, &input_buffer, &__native_table)
-                            .expect("E04");
+                        let result = #execute_call.expect("E04");
 
                         #output_extract
                     }

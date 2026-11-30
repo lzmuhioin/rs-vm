@@ -4,7 +4,10 @@ Status: draft —— 开题，M1/M2/M3/M4 均已落地：
 - M1/M2：`src/antidebug.rs`（`TracerPid` + `State:t` 探测、种子派生复检间隔、软信号）
   与 `tests/anti_debug.rs`（真实 `PTRACE_ATTACH` 端到端，20 次重复 20/20）。
 - M3：`guard_periodic` 接进三条 dispatch 循环（每 65536 条指令复检）。
-- M4：`vendor/aegis_vm_macro/src/compiler/inject.rs`（emit 期注入），macro 0.2.52 → **0.2.53**。
+- M4：`vendor/aegis_vm_macro/src/compiler/inject.rs`（emit 期注入），macro 0.2.52 → **0.2.54**。
+- M5：区域抽查（方案 X）—— `src/integrity.rs::sample` + `sample_periodic`，宏在 paranoid 档
+  生成 `execute_with_native_table_verified(...)`；`tests/integrity_sampling.rs` 4 条用例
+  （干净长跑不误报、执行期篡改被抓、短执行窗口、真实 paranoid 长循环 8 万条指令）。
 未做：M0 基线② 的墙钟 ABBA 对照（指令数已测：`paranoid_arithmetic` 执行 **162 → 222 条**
 = +37%，见「验收标准 4」）。
 
@@ -141,8 +144,16 @@ README 记的是「`anti_analysis` 因跳转偏移重算而停用」，措辞让
   - 死块里也要 `DROP` 两次：否则 `mark_label(after)` 会拿死块的 +2 深度去和活路径比，
     编译期栈断言直接报假失衡（第一版就是这么红的）。
 - **`HASH_CHECK` 改成「区域抽查」而不是全量自指**：
-  - 方案 X（选中）：字节码格式不动，宏把编译期算好的 `StaticIntegrity`（paranoid 档已有）
-    额外传给执行器，dispatch 循环按 `instruction_count` 抽查一个 region 的 FNV；
+  - 方案 X（**已落地**）：字节码格式不动，宏把编译期算好的 `StaticIntegrity`（paranoid 档已有）
+    额外传给执行器，dispatch 循环按 `instruction_count` 抽查一个 region 的 FNV。
+    形如 `execute_with_native_table_verified(code, input, table, integrity)`：表按值传
+    （`StaticIntegrity` 是 `Copy`），`None` 时热路径只付一次「不分派的空调用」。
+
+    周期与轮转：`SAMPLE_EVERY = 1024` 条指令一次，区域按 `tick % regions.len()` 轮转，
+    所以「改一块」最坏在 `regions.len() × 1024` 条指令内被发现（2 KB 函数 ≈ 30 区域 ≈ 3 万条）。
+    每次都顺带核对「表尾 == 字节码尾」，否则在尾部追加字节就永远抽不到。
+    为什么周期不按 seed 派生：派生要在每次调用里重建 build seed（≈100 ns/次），微函数直接翻倍，
+    而周期本身藏不住（改大改小对攻击者收益一样）；真正值钱的是「改哪块不可预测」，那个由轮转解决。
   - 方案 Y（落选）：改 `HASH_CHECK` 语义为「哈希 region_index 指定的区段」，
     操作数从 `u32` 改成 `(u8 index, u64 hash)` —— 改字节码格式 = 改 opcode 契约，
     代价远大于方案 X。
@@ -220,6 +231,11 @@ README 记的是「`anti_analysis` 因跳转偏移重算而停用」，措辞让
    - **注意**：不同构建的熵池仍来自 `/dev/urandom`，`ANTICHEAT_BUILD_KEY` 只固定 seed；
      微函数（<10 条指令）上的百分比差异有一半来自这个噪声。真正的门槛是
      「注入指令数 × 单指令成本」，上面给了绝对数字。
+   - **区域抽查的代价没测准**：热循环里多了「一次位与 + 一次可预测未命中」，同 key 交替跑
+     `vm_workloads` 测得 arith +4.9%、branchy +7.4%，但**同源码重建两次的跨构建方差就有
+     2–8%**（arith 133.8–140.0、branchy 184.7–200.4 ns/iter），所以这个差值落在噪声里，
+     既不能证明有 5% 退化、也不能证明没有。要更细的分辨率得换成「同一二进制里单点开关」
+     的测法（本仓暂无该开关）。
 5. **平台**：`cargo build --target wasm32-unknown-unknown --no-default-features
    --features whitebox_lite` 通过，且产物里不含 `antidebug` 符号
    （`nm` 或 `strings` 检查）。

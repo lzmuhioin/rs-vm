@@ -39,7 +39,11 @@ pub fn execute_verified(
         let _ = err;
         return Err(VmError::IntegrityFailed);
     }
-    execute(code, input)
+    // 入口校验之后接着做**执行期抽样**：长跑期间被改的字节码靠这一层发现。
+    let mut state = VmState::new(code, input);
+    state.integrity = Some(*integrity);
+    run(&mut state)?;
+    Ok(state.result)
 }
 
 /// Execute bytecode with native function registry
@@ -54,6 +58,24 @@ pub fn execute_with_natives(code: &[u8], input: &[u8], registry: &NativeRegistry
 pub fn execute_with_native_table(code: &[u8], input: &[u8], native_table: &[fn(&[u64]) -> u64]) -> VmResult<u64> {
     let mut state = VmState::new(code, input);
     state.set_native_table(native_table);
+    run_with_native_table(&mut state)?;
+    Ok(state.result)
+}
+
+/// 与 `execute_with_native_table` 相同，但带上区域表做**执行期抽样**（`#[vm_protect]` 的
+/// Paranoid 档走这条；入口的全量校验由宏在 `call_once` 里做，这里只负责长跑期间的抽查）。
+///
+/// 表按值传：`StaticIntegrity` 是 `Copy`，内部只有一个 `&'static [RegionInfo]` + usize，
+/// 所以调用方不需要把表塞进 `static`（测试里可以就地构造）。
+pub fn execute_with_native_table_verified(
+    code: &[u8],
+    input: &[u8],
+    native_table: &[fn(&[u64]) -> u64],
+    integrity: crate::integrity::StaticIntegrity,
+) -> VmResult<u64> {
+    let mut state = VmState::new(code, input);
+    state.set_native_table(native_table);
+    state.integrity = Some(integrity);
     run_with_native_table(&mut state)?;
     Ok(state.result)
 }
@@ -74,6 +96,11 @@ pub fn run_with_native_table(state: &mut VmState) -> VmResult<()> {
         // 长时执行期间的反调试复检（每 INSTR_PERIOD 条指令一次，成本一次位与）。
         #[cfg(feature = "antidebug")]
         crate::antidebug::guard_periodic(state.instruction_count)?;
+        // 区域抽样（仅当调用方传了表）：每 SAMPLE_EVERY 条指令抽查一个 64 字节区域。
+        // 热路径 = 一次位与 + 一次可预测的未命中；命中时才去读表。
+        if state.instruction_count & (crate::integrity::SAMPLE_EVERY - 1) == 0 {
+            crate::integrity::sample_periodic(state)?;
+        }
 
         // Fetch opcode
         // release 下不定义，避免 clippy 报「未使用变量」
@@ -130,6 +157,11 @@ pub fn run_with_natives(state: &mut VmState, registry: &NativeRegistry) -> VmRes
         // 长时执行期间的反调试复检（每 INSTR_PERIOD 条指令一次，成本一次位与）。
         #[cfg(feature = "antidebug")]
         crate::antidebug::guard_periodic(state.instruction_count)?;
+        // 区域抽样（仅当调用方传了表）：每 SAMPLE_EVERY 条指令抽查一个 64 字节区域。
+        // 热路径 = 一次位与 + 一次可预测的未命中；命中时才去读表。
+        if state.instruction_count & (crate::integrity::SAMPLE_EVERY - 1) == 0 {
+            crate::integrity::sample_periodic(state)?;
+        }
 
         // Fetch opcode
         #[cfg(all(debug_assertions, feature = "std"))]

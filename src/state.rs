@@ -184,6 +184,12 @@ pub struct VmState<'a> {
     /// Output data buffer
     pub output: Vec<u8>,
 
+    /// 区域抽样表（Paranoid 档由宏传入；`None` = 不做执行期抽样）。
+    ///
+    /// 按值存（`StaticIntegrity` 是 `Copy`，内部只有 `&'static [RegionInfo]` + 一个 usize），
+    /// 24 字节，不引入生命周期约束，也就不用要求调用方把表放进 `static`。
+    pub integrity: Option<crate::integrity::StaticIntegrity>,
+
     // ========== Timing (Anti-Debug) ==========
     /// Last timing checkpoint (for anti-debug)
     pub last_timing_ns: u64,
@@ -230,6 +236,7 @@ impl<'a> VmState<'a> {
             code,
             input,
             output: Vec::new(),
+            integrity: None,
             // Timing
             last_timing_ns: 0,
             start_time_ns: 0,
@@ -274,6 +281,8 @@ impl<'a> VmState<'a> {
             input,
             // Copy output
             output: old.output.clone(),
+            // 抽样表跟着状态走：SMC 解密后换 code 时不能把抽样静默关掉
+            integrity: old.integrity,
             // Copy timing
             last_timing_ns: old.last_timing_ns,
             start_time_ns: old.start_time_ns,
