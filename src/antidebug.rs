@@ -1,7 +1,7 @@
 //! 动态反调试探测（Linux）。
 //!
 //! 设计取舍、验收标准与已知放弃项见
-//! `docs/adr/draft/2026-11-29-anti-debug-hardening.md`。
+//! `docs/adr/accepted/2026-11-29-anti-debug-hardening.md`。
 //!
 //! ## 为什么不是每次调用都探测
 //!

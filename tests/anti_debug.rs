@@ -1,6 +1,6 @@
 //! 动态反调试端到端验收：真实 ptrace 附加必须被检出。
 //!
-//! 设计见 `docs/adr/draft/2026-11-29-anti-debug-hardening.md`（验收标准 2）。
+//! 设计见 `docs/adr/accepted/2026-11-29-anti-debug-hardening.md`（验收标准 2）。
 //! 不用 `libc`：syscall 用 `asm!` 直发，保证「零新依赖」。
 //!
 //! 两个用例一个文件：

@@ -180,19 +180,22 @@ CMP/branch 特征；处理函数散落在二进制各处；opcode 映射藏在�
 *   原生调用经洗牌 ID 的注册表转接（`src/native.rs`）。
 *   **寄存器操作数编码 + 每函数槽位置换**（fork 新增，`REG_ENCODE` / `REG_DECODE`）。
 *   **完整性校验**（fork 新增自动接入）：全量哈希每档都有；Paranoid 档的区域哈希由
-    `StaticIntegrity` 在解密后校验一次，失败返回 `VmError::IntegrityFailed`。
+    `StaticIntegrity` 在解密后校验一次（`call_once` 内），失败返回 `VmError::IntegrityFailed`；
+    执行期再按 `SAMPLE_EVERY = 1024` 条指令抽查一个区域（区域轮转 + 表尾覆盖检查），
+    补「入口校验之后、返回之前被改」这个窗口。
 *   **动态反调试**（fork 新增，`antidebug` 特性，默认开）：`execute*` 进执行循环前读
     `/proc/self/status` 的 `TracerPid`，被调试器跟踪时返回 `VmError::DebuggerDetected`。
-    首次完整探测 + 每 4096 次调用复检（一次 `/proc` 读实测 6.4–8.9 µs，不能每调用都做）。
-    仅 Linux；其它平台编译期空实现。见 `docs/adr/draft/2026-11-29-anti-debug-hardening.md`。
+    首次完整探测 + 每 N 次调用复检（N 由 build seed 派生到 `[1024, 4096)`）+ 每 65536 条
+    指令复检一次（一次 `/proc` 读实测 6.4–8.9 µs，不能每调用都做）。
+    仅 Linux；其它平台编译期空实现。见 `docs/adr/accepted/2026-11-29-anti-debug-hardening.md`。
 
 **已实现但未接线**——需要显式调用，或者干脆别指望：
 
 | 项 | 状态 |
 |---|---|
 | `src/smc.rs` 滚动重加密（`execute_smc`） | 主 `execute()` 循环不使用它 |
-| `src/integrity.rs` 区域哈希表 | **已接入**（fork）：Paranoid 档由 `StaticIntegrity` 在 `call_once` 内校验一次；API 路径用 `execute_verified`。`IntegrityTable` 的动态构造仍只供调用方显式使用 |
-| `special::TIMING_CHECK` 运行时 handler | 宏不发射（`anti_analysis` 因跳转偏移重算而停用） |
+| `src/integrity.rs` 区域哈希表 | **已接入**（fork）：Paranoid 档在 `call_once` 内全量校验一次，执行期每 1024 条指令抽查一个区域；API 路径用 `execute_verified`（入口全量 + 执行期抽样）。`IntegrityTable` 的动态构造仍只供调用方显式使用 |
+| `special::TIMING_CHECK` 运行时 handler | 宏仍不发射：时序项只有基线测量；反分析改由 emit 期注入 + 执行期区域抽查承担（见决议） |
 | `whitebox::whitebox_decrypt` | `unimplemented!()`，只有加密方向 |
 | `build_config` 的 `REGISTER_MAP` / 熵池元数据 | 构建期生成，本 crate 不消费 |
 

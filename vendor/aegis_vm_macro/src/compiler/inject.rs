@@ -4,7 +4,7 @@
 //!
 //! `compiler/mod.rs::apply_fixups` 在 `finalize()` 里一次性把相对偏移写死成 i16。
 //! post-pass 往中间插字节会让已写死的偏移失效 —— `anti_analysis.rs` 就是这么停用的
-//! （见 `docs/adr/draft/2026-11-29-anti-debug-hardening.md`）。在 emit 期插入时，
+//! （见 `docs/adr/accepted/2026-11-29-anti-debug-hardening.md`）。在 emit 期插入时，
 //! label 偏移与 fixup 位置都取最终坐标，`apply_fixups` 统一算，天然正确。
 //!
 //! ## 注入物必须自配平
