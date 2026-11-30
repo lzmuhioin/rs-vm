@@ -197,7 +197,7 @@ CMP/branch 特征；处理函数散落在二进制各处；opcode 映射藏在�
 |---|---|
 | `src/smc.rs` 滚动重加密（`execute_smc`） | 主 `execute()` 循环不使用它 |
 | `src/integrity.rs` 区域哈希表 | **已接入**（fork）：Paranoid 档在 `call_once` 内全量校验一次，执行期每 1024 条指令抽查一个区域；API 路径用 `execute_verified`（入口全量 + 执行期抽样）。`IntegrityTable` 的动态构造仍只供调用方显式使用 |
-| `special::TIMING_CHECK` 运行时 handler | 宏仍不发射：时序项只有基线测量；反分析改由 emit 期注入 + 执行期区域抽查承担（见决议） |
+| `special::TIMING_CHECK` 运行时 handler | **已接线**（fork）：paranoid 档每次调用在序言/返回前各盖一枚时间戳，测本次调用的 VM 墙钟；超 100 ms **只记软信号**（复检间隔收紧到 64 次调用），永不返回 `Err` —— 容器抢占、CI 抖动、GC 停顿都能超 100 ms，那是环境不是调试器 |
 | `whitebox::whitebox_decrypt` | `unimplemented!()`，只有加密方向 |
 | `build_config` 的 `REGISTER_MAP` / 熵池元数据 | 构建期生成，本 crate 不消费 |
 
@@ -226,7 +226,8 @@ CMP/branch 特征；处理函数散落在二进制各处；opcode 映射藏在�
 | **i64 右移改成真正的算术移位**（`970d03b`） | 新增 `SAR` / `SAR_REG_IMM` |
 | **emit 期反分析注入**（fork 新增） | standard 档：每函数序言 1 条不透明谓词 + 3% 语句抽稀；paranoid 档：序言 1 条 + 12%，且用**真分支 + 死块**（`OPAQUE_TRUE`/`OPAQUE_FALSE` 恒不相等 → `JZ` 恒不跳；谁让它们相等就落进 `HALT_ERR 7` = `IntegrityFailed`）。注入点在 emit 期，跳转偏移由 `apply_fixups` 统一算，不需要 post-pass 偏移重映射；决议 `2026-11-29-anti-debug-hardening.md` |
 | **宏路径 fail-closed 终止**（fork 新增） | `#[vm_protect]` 生成的函数没有 `Result`：解密/执行/完整性/反调试错误一律走 `aegis_vm::fatal()` → `std::process::abort()`（`no_std` 下死循环）。原来 `.expect("E02"/"E04")` 是 panic，下游 `catch_unwind` 能吞掉，等于反调试可选 |
-| **执行期区域抽查**（fork 新增） | paranoid 档每 1024 条指令抽查一个 64 字节区域的 FNV（`SAMPLE_EVERY`），区域轮转 + 每次核对「表尾 == 字节码尾」防尾部追加；入口全量校验仍在 `call_once`，抽查只补「已经在跑、事后被改」这个窗口。宏 0.2.54 生成 `execute_with_native_table_verified` |
+| **执行期区域抽查**（fork 新增） | paranoid 档每 1024 条指令抽查一个 64 字节区域的 FNV（`SAMPLE_EVERY`），区域轮转 + 每次核对「表尾 == 字节码尾」防尾部追加；入口全量校验仍在 `call_once`，抽查只补「已经在跑、事后被改」这个窗口。宏 0.2.54 生成 `execute_with_native_table_verified`。代价用**同一二进制**开关对照测得：77.5–95.8 ns/抽样点 = 0.076–0.094 ns/指令（`benches/sampling_overhead.rs`） |
+| **时序软信号**（fork 新增） | paranoid 档序言 + 返回前各 `TIMING_CHECK`（两枚成对），测本次调用的 VM 墙钟；超 100 ms 只置软信号把复检间隔压到 64 次调用，**不判死**。standard 档不发射（一次时钟读 ≈20 ns，对 160 ns 的微调用是 12%） |
 
 ### 二、性能（相对本 fork 自身基线，均为同构建 A/B 实测）
 

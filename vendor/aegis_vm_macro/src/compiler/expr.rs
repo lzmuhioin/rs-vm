@@ -382,6 +382,8 @@ impl Compiler {
                 // Clean up ALL scopes before returning (scope 0 is function args, no cleanup needed)
                 // This prevents memory leaks from early returns
                 self.emit_scope_cleanup(1);
+                // paranoid 档：返回前盖时间戳（与序言那枚配对，见 compiler/inject.rs）
+                self.inject_epilogue();
                 self.emit_op(crate::opcodes::exec::HALT);
                 // HALT 之后不会再有指令执行：栈账从这里断线（栈平衡断言用）
                 self.stack_end_path();

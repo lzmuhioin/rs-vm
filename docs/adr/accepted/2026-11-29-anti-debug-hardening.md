@@ -1,9 +1,10 @@
 # 决策记录: 反调试加固——运行时动态检测接入 + 静态注入修复
 
-Status: accepted — M1–M6 全部落地：Linux 运行时探测（`src/antidebug.rs`）、宏侧 emit 期注入
+Status: accepted — M1–M7 全部落地：Linux 运行时探测（`src/antidebug.rs`）、宏侧 emit 期注入
 （`compiler/inject.rs`）、执行期区域抽查（`execute_with_native_table_verified`）、
-宏路径 fail-closed 终止（`aegis_vm::fatal` → `abort`）、`diag` 反汇编失步修复，
-macro 0.2.52 → **0.2.55**。未做与偏差见「后果」。
+宏路径 fail-closed 终止（`aegis_vm::fatal` → `abort`）、`diag` 反汇编失步修复、
+时序软信号接线（paranoid 档 `TIMING_CHECK` 成对发射）、同二进制/跨构建两套性能测法，
+macro 0.2.52 → **0.2.56**。未做与偏差见「后果」。
 
 ## 问题
 
@@ -75,7 +76,7 @@ README 记的是「`anti_analysis` 因跳转偏移重算而停用」，措辞让
 | P0 | 是否被 trace | `/proc/self/status` 的 `TracerPid != 0` | 无 |
 | P1 | 是否处于 tracing stop | 同一文件的 `State:` 含 `t` | 无 |
 | P2 | 已知分析器特征 | `/proc/self/maps` 含 `rr` / `valgrind` / `libasan`；环境变量名含 `AEGIS_*`；父进程 comm ∈ {gdb,lldb,rr,strace} | 无（**只记软信号，不单独判死**） |
-| P3 | 时序抖动 | `Instant` 单调钟，固定 workload 三次采样取中位数 | 无（本期未接线，`TIMING_CHECK` 仍不发射） |
+| P3 | 时序抖动 | `Instant` 单调钟，固定 workload 三次采样取中位数 | 无（**只作软信号**：超阈值记录并把复检间隔收紧到 64，永不判死） |
 | — | `SIGTRAP` 自陷陷阱（`int3` + `si_code == SI_KERNEL`） | 需 `libc` 或 inline asm | 有（信号处理器竞态），**不做** |
 
 **采样策略**（关键：不能每调用一次）：
@@ -198,6 +199,16 @@ README 记的是「`anti_analysis` 因跳转偏移重算而停用」，措辞让
     宏把 `.expect("E02"/"E04")` 换成 `match { Err(_) => fatal(..) }`；
   - `src/diag.rs` 的 `decode_instructions` 在 `NOP_N` 之后跳过 `count` 个填充字节
     （此前会把填充字节解成「看起来完全合理的假指令」），`disassemble` 改为打印其输出。
+- **M7** 时序软信号 + 两套性能测法，macro 0.2.56：
+  - paranoid 档序言与返回前各发一条 `TIMING_CHECK`（`compiler/inject.rs::inject_epilogue`，
+    早退分支在 `expr.rs` 的 `HALT` 前、收尾分支在 `finalize` 补 `HALT` 前）。handler 改为
+    **只记软信号**（`antidebug::note_timing_anomaly`），永不 `Err`；
+  - 执行循环里两条逐指令检查合并成一个门（`count & (SAMPLE_EVERY-1) == 0`，
+    内层再判 `INSTR_PERIOD`；`INSTR_PERIOD % SAMPLE_EVERY == 0` 由常量断言钉住），
+    `sample_periodic` 改成收字段而不是 `&VmState`（热循环里取整份 state 的引用会把
+    所有字段逼回内存）；
+  - 性能测法两套：`benches/sampling_overhead.rs`（同一二进制内关/开对照）与
+    `examples/wallclock.rs`（跨构建端到端墙钟，带噪声底说明）。
 
 ### 验收结果（全部实测）
 
@@ -211,6 +222,8 @@ README 记的是「`anti_analysis` 因跳转偏移重算而停用」，措辞让
 | 死块从未执行 | `AEGIS_TRACEALL` 跑 `paranoid_arithmetic`：`HALT_ERR` 执行 0 次 |
 | 宏路径 fail-closed | `tests/fatal_abort.rs`：子进程跑 `fatal()` → `SIGABRT(6)`；跑一个必然触发 `MaxInstructionsExceeded` 的 `#[vm_protect]` 函数 → 同样 `SIGABRT(6)`（panic 会是 exit 101，两者不会混淆） |
 | 反汇编不再失步 | `src/diag.rs` 单测 `nop_n_padding_is_skipped`；`AEGIS_BC=1` 跑 `paranoid_arithmetic` 输出 `NOP_N #4 ; 填充 4 字节`，不再出现假的 `HASH_CHECK`/`TIMING_CHECK` |
+| 时序软信号 | `src/handlers/special.rs` 单测：伪造 150 ms 间隔 → `Ok(())` 且 `antidebug::timing_anomaly_seen()` 为真；`AEGIS_TRACEALL` 里 paranoid 每次调用恰好 2 条 `TIMING_CHECK`，standard 0 条（宏单测 `timing_check_only_in_paranoid_prologue_and_epilogue`） |
+| 区域抽查代价 | `cargo bench --bench sampling_overhead`：同一二进制关/开 A/B，两次独立运行 77.5 / 95.8 ns 每抽样点 = **0.076–0.094 ns/指令（+1.7–1.9%）** |
 | wasm | `--no-default-features --features whitebox_lite` 通过，产物 `antidebug` 符号 0、`TracerPid` 字符串 0 |
 | 门禁 | `./scripts/check.sh` 全绿；`validate_adr.py` / `check-docs.py` 通过 |
 
@@ -221,11 +234,27 @@ README 记的是「`anti_analysis` 因跳转偏移重算而停用」，措辞让
   standard 159 → 181 ns（+14%），paranoid 177 → 229 ns（+29%，序言 1 条真分支 = 7 条指令）。
 - **`vm_workloads`**（注入）：arith 140→135、bitmix 147→156、sum 32→24、branchy 169→167、
   arrloop 111→95 ns/iter —— 全部落在 build 熵池波动（±25%）内，没有系统性退化。
-- **区域抽查**：同 key 交替 ABBA 测得 arith +4.9%、branchy +7.4%，但**同源码重建两次的
-  跨构建方差就有 2–8%**（arith 133.8–140.0、branchy 184.7–200.4 ns/iter），所以这个差值
-  落在噪声里：只能报「≤8% 分辨率下测不出系统性退化」，不能报具体百分比。
-- **口径警告**：`ANTICHEAT_BUILD_KEY` 只固定 seed，熵池仍取 `/dev/urandom`；微函数
-  （<10 条指令）上的百分比差异有一半来自跨构建噪声。真正的门槛是
+- **区域抽查（同二进制对照，可信）**：`benches/sampling_overhead.rs` 在同一进程里把
+  `VmState.integrity` 关/开（A/B 唯一差别就是这个字段），11 轮 ABBA 取最小：
+  30 万条指令的线性程序，两次独立运行 —— A 1 339 581 / 1 456 639 ns、B 1 362 202 /
+  1 484 611 ns → **+1.7% / +1.9%**，折合 **77.5–95.8 ns 每抽样点 = 0.076–0.094 ns/指令**。
+  这个法子绕开了跨构建噪声，是本期唯一能报具体数字的对照。
+- **端到端墙钟（跨构建，只能给区间）**：`examples/wallclock.rs`（while 循环 200 次，
+  每档 2000 次调用，5 轮取最小，`taskset` 绑核）。加固前 `02037c7` 的两个独立构建：
+  standard **25.1–28.2 µs**；加固后 `HEAD` 的两个独立构建：**36.3–44.8 µs**。
+  **但这个差值不能归因给加固**：同一份源码重建两次就是不同的 opcode 置换与字节码布局，
+  `vm_workloads` 两棵树的对照是 arith −6.3%、bitmix +6.2%、sum +26%、branchy +4.9%、
+  arrloop −21.7%（有正有负、幅度 ±25%），说明噪声底就在 ±25% 这个量级。
+  同机对照的结论只能是：**本仓的跨构建墙钟测不出 25% 以下的影响**。
+- **可信口径**：指令数（确定性）与同一二进制内的 A/B。指令数：standard 5220 → 4823
+  （−7.6%）、paranoid 15 236 → 15 666（+2.8%，其中大部分是 paranoid 档探针在循环里逐轮执行）。
+- **一次被推翻的猜测**：曾怀疑「逐指令检查」是主因，于是单独测了「摘掉门的构建」——
+  与带门构建同为 ~33–39 µs，说明热路径上的门不是主因；仍按工程直觉把它合并成一个门
+  并去掉 `&VmState`（见 M7），但**不再声称它省了 X%**（数据不支持）。
+  另一个被排除的猜测是 `VmState` 从 256 → 280 字节：在**加固前**的树上人为加 24 字节
+  填充后墙钟不变（26.1–26.9 µs），所以不是结构体大小的问题。
+- **口径警告**：`ANTICHEAT_BUILD_KEY` 只固定 seed，熵池仍取 `/dev/urandom`；
+  微函数（<10 条指令）上的百分比差异有一半来自跨构建噪声。真正的门槛是
   「注入指令数 × 单指令成本」，所以上面给了绝对数字。
 
 ### 已知窗口与未做
@@ -233,9 +262,11 @@ README 记的是「`anti_analysis` 因跳转偏移重算而停用」，措辞让
 - **短执行不抽样**：单次调用不足 1024 条指令时区域抽查一次都不会发生，只能靠入口全量
   校验；最坏暴露窗口是 `regions.len() × 1024` 条指令。这条已写成用例
   `short_execution_below_period_is_not_sampled` 钉住「周期没被偷偷改小」。
-- **`TIMING_CHECK` 仍不发射**：P3 时序项只做了基线测量，没有接线；handler 与错误码
-  （`TimingAnomaly = 8`）保留但无发射点。
-- **M0 基线②（墙钟）未做**：只有指令数与 `call_overhead` 的实测，没有端到端墙钟对照。
+- **时序只是软信号**：`TIMING_CHECK` 超阈值不判死；它要真判死需要一个「同机参照系」，
+  现在的实现没有（同一个进程里标定出来的预算，跟着调试器一起变慢）。
+- **端到端墙钟的分辨率**：本仓跨构建噪声底 ±25%（见「实测数字」），要测更小的效应
+  得先做到「同一二进制、同一份字节码、只切一处实现」——`benches/sampling_overhead.rs`
+  就是这么做的，但它只能覆盖「同一进程内能开关的那部分」。
 - **平台**：Linux only（其它平台编译期空实现）；Windows/macOS 未做。
 
 ### 事实更正（相对初稿）

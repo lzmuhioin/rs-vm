@@ -710,6 +710,9 @@ impl Compiler {
         self.apply_fixups()?;
 
         if self.last_base_op != Some(exec::HALT) {
+            // paranoid 档的收尾时间戳。放在 `apply_fixups()` 之后是安全的：这条指令
+            // 既无 label 也无操作数，不参与任何相对偏移计算（见 compiler/inject.rs）。
+            self.inject_epilogue();
             self.emit_op(exec::HALT);
         }
 

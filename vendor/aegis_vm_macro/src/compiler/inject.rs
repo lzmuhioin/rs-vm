@@ -83,8 +83,26 @@ impl Compiler {
 
     /// 函数序言注入。放在参数提升之后、函数体之前。
     pub(crate) fn inject_prologue(&mut self) {
+        // paranoid 档：先盖一枚开始时间戳（`TIMING_CHECK` 的第一次调用只记录时间），
+        // 返回前再由 `inject_epilogue` 盖第二枚并比较。standard/None 不发射，
+        // 因为一次时钟读 ≈20 ns，对 160 ns 的微调用就是 12%。
+        if self.inject_level == InjectLevel::Paranoid {
+            self.emit_op(special::TIMING_CHECK);
+        }
         for _ in 0..self.inject_level.prologue_probes() {
             self.inject_probe();
+        }
+    }
+
+    /// 返回前的时间戳（paranoid 专有）。
+    ///
+    /// 调用点有两处：`Expr::Return` 就地发射的那条 `HALT`，以及 `finalize` 补的收尾
+    /// `HALT`。**不能**在 `emit_op` 里统一拦 HALT —— 那样 `finalize` 里
+    /// `apply_fixups()` 之后追加的指令会打乱调用方对偏移的假设，而这里拼进去的
+    /// 是一条既无 label 也无操作数的指令，放在 fixup 之后是安全的。
+    pub(crate) fn inject_epilogue(&mut self) {
+        if self.inject_level == InjectLevel::Paranoid {
+            self.emit_op(special::TIMING_CHECK);
         }
     }
 
@@ -205,6 +223,40 @@ mod tests {
             c.inject_probe();
             assert_eq!(c.stack_depth, before, "{level:?} 档探针不配平");
             assert!(c.stack_fault.is_none(), "{level:?} 档探针触发了栈失衡告警");
+        }
+    }
+
+    /// paranoid 档每次调用要成对盖两枚时间戳（序言 + 返回前）；standard 一枚都不盖，
+    /// 因为一次时钟读 ≈20 ns，对 160 ns 的微调用是 12%。
+    #[test]
+    fn timing_check_only_in_paranoid_prologue_and_epilogue() {
+        let mut paranoid = compiler_at(InjectLevel::Paranoid);
+        paranoid.inject_prologue();
+        let prologue = paranoid.bytecode.clone();
+        assert_eq!(
+            prologue
+                .iter()
+                .filter(|b| **b == encoded(special::TIMING_CHECK))
+                .count(),
+            1,
+            "paranoid 序言必须恰好盖一枚时间戳"
+        );
+
+        let mut epi = compiler_at(InjectLevel::Paranoid);
+        epi.inject_epilogue();
+        assert!(
+            epi.bytecode.contains(&encoded(special::TIMING_CHECK)),
+            "paranoid 返回前必须盖第二枚时间戳"
+        );
+
+        for level in [InjectLevel::None, InjectLevel::Standard] {
+            let mut c = compiler_at(level);
+            c.inject_prologue();
+            c.inject_epilogue();
+            assert!(
+                !c.bytecode.contains(&encoded(special::TIMING_CHECK)),
+                "{level:?} 档不该发射 TIMING_CHECK"
+            );
         }
     }
 }

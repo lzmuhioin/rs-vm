@@ -65,48 +65,63 @@ pub fn handle_hash_check(state: &mut VmState) -> VmResult<()> {
     Ok(())
 }
 
-/// TIMING_CHECK: Anti-debug timing check
+/// TIMING_CHECK: 时序软信号（**永不判死**）。
 ///
-/// Checks for timing anomalies that indicate:
-/// - Debugger single-stepping (very slow execution)
-/// - Code instrumentation/hooking (overhead)
-/// - VM introspection
+/// 语义：
+/// - 第一次调用只记时间戳（函数序言那枚），第二次比较（返回前那枚），所以测的是
+///   **本次调用在 VM 里执行的墙钟时间**；
+/// - 超过 [`MAX_DELTA_NS`] 只调 [`crate::antidebug::note_timing_anomaly`] 记一笔，
+///   让调用级复检间隔收紧到 64 次调用 —— 不做 `Err(TimingAnomaly)`。
 ///
-/// If execution is too slow between checkpoints, returns TimingAnomaly error.
+/// 为什么绝不判死：容器被抢占、CI 抖动、GC 停顿都能让一次调用超过 100 ms；而且
+/// 这个判据没有「同机参照系」，单看绝对值分不清「慢」和「被单步」。软信号只影响
+/// 复检频率，误判的代价是多读几次 `/proc/self/status`，不是杀进程。
+///
+/// 时钟不可用（`no_std` / `vm_debug` 构建）时 `current_time_ns()` 返回 0，这里直接放行。
 pub fn handle_timing_check(state: &mut VmState) -> VmResult<()> {
-    #[cfg(feature = "vm_debug")]
-    {
-        // Skip timing check in debug mode
-        let _ = state;
+    const MAX_DELTA_NS: u64 = 100_000_000; // 100 ms
+
+    let now = state.current_time_ns();
+    if now == 0 {
         return Ok(());
     }
+    if state.last_timing_ns == 0 {
+        state.last_timing_ns = now;
+        return Ok(());
+    }
+    let delta_ns = now.saturating_sub(state.last_timing_ns);
+    if delta_ns > MAX_DELTA_NS {
+        crate::antidebug::note_timing_anomaly();
+    }
+    // 无论是否异常都刷新：否则一次超时会让后面每次调用都「看起来超时」。
+    state.last_timing_ns = now;
+    Ok(())
+}
 
-    #[cfg(not(feature = "vm_debug"))]
-    {
-        // Get current time
-        let current_ns = state.current_time_ns();
+#[cfg(all(test, feature = "std", not(feature = "vm_debug")))]
+mod tests {
+    use super::*;
 
-        // If this is the first timing check, just record the time
-        if state.last_timing_ns == 0 {
-            state.last_timing_ns = current_ns;
-            return Ok(());
-        }
+    /// 时序判据只作软信号：超阈值也必须 `Ok`，且必须把间隔收紧（置软信号位）。
+    #[test]
+    fn timing_check_flags_softly_but_never_fails() {
+        let code = [0u8; 4];
+        let mut state = VmState::new(&code, &[]);
 
-        // Calculate delta since last check
-        let delta_ns = current_ns.saturating_sub(state.last_timing_ns);
+        // 第一次只盖时间戳
+        assert!(handle_timing_check(&mut state).is_ok());
+        assert!(state.last_timing_ns > 0, "首次应当记录时间戳");
 
-        // Threshold: 100ms = 100_000_000 nanoseconds
-        // Normal VM execution between checkpoints should be < 10ms
-        // Debugging single-stepping would make this much slower
-        const MAX_DELTA_NS: u64 = 100_000_000; // 100ms
-
-        if delta_ns > MAX_DELTA_NS {
-            // Timing anomaly detected - possible debugger
-            return Err(VmError::TimingAnomaly);
-        }
-
-        // Update last timing checkpoint
-        state.last_timing_ns = current_ns;
-        Ok(())
+        // 伪造 150 ms 间隔：只置软信号，不返回 Err
+        state.last_timing_ns = state.current_time_ns().saturating_sub(150_000_000);
+        assert!(
+            handle_timing_check(&mut state).is_ok(),
+            "时序异常不得判死（容器抖动/GC 停顿都会误报）"
+        );
+        assert!(
+            crate::antidebug::timing_anomaly_seen(),
+            "应当记一笔软信号以收紧复检间隔"
+        );
     }
 }
+

@@ -329,14 +329,20 @@ impl std::error::Error for IntegrityError {}
 
 /// 执行循环里每 `SAMPLE_EVERY` 条指令调一次：抽查一个区域。
 ///
-/// 调用点自己做 `instruction_count & (SAMPLE_EVERY - 1) == 0` 的门（一次位与），
-/// 这里只处理「有没有表」和「表说什么」，所以热路径上不存在的表只付一次分支。
+/// 调用点自己做 `instruction_count & (SAMPLE_EVERY - 1) == 0` 的门（一次位与）。
+/// 这里**只接收字段而不是 `&VmState`**：热循环里一旦出现「取 `&state` 的调用点」，
+/// 编译器就必须把 `VmState` 的所有字段落回内存（address-taken），dispatch 每条的
+/// 开销都会跟着涨；传 `&[u8]` + `Option<StaticIntegrity>`（都是 Copy）不破坏寄存器分配。
 #[inline]
-pub fn sample_periodic(state: &crate::state::VmState<'_>) -> crate::error::VmResult<()> {
-    let Some(table) = state.integrity else {
+pub fn sample_periodic(
+    code: &[u8],
+    integrity: Option<StaticIntegrity>,
+    instruction_count: u64,
+) -> crate::error::VmResult<()> {
+    let Some(table) = integrity else {
         return Ok(());
     };
-    match table.sample(state.code, state.instruction_count / SAMPLE_EVERY) {
+    match table.sample(code, instruction_count / SAMPLE_EVERY) {
         Ok(()) => Ok(()),
         Err(err) => {
             // 区域号只在 debug + 显式开关下打日志：产物错误码恒为 IntegrityFailed。

@@ -23,6 +23,14 @@ pub const REPROBE_MAX: u32 = 4096;
 /// 长时执行时的复检周期（VM 指令数）。单次 `execute` 最多 1M 条指令 → 最多 15 次复检。
 pub const INSTR_PERIOD: u64 = 65_536;
 
+// 执行循环把反调试复检塞进了 1/SAMPLE_EVERY 的门里（见 src/engine.rs）：两条独立的
+// 逐指令检查实测 ~1.8 ns/指令，合并后只留一次位与。前提是 INSTR_PERIOD 为
+// SAMPLE_EVERY 的整数倍，否则有的复检点会被静默跳过。
+const _: () = assert!(
+    INSTR_PERIOD.is_multiple_of(crate::integrity::SAMPLE_EVERY),
+    "INSTR_PERIOD 必须是 SAMPLE_EVERY 的整数倍：复检借了抽样的门"
+);
+
 /// 命中软信号后收紧的复检间隔：可疑就把复检频率从「千次」拉到「几十次」。
 const REPROBE_TIGHT: u32 = 64;
 
@@ -187,6 +195,51 @@ fn reprobe_every() -> u32 {
     })
 }
 
+/// `TIMING_CHECK` 命中过（某次受保护调用耗时超过阈值）。
+///
+/// 与 [`soft_signals`] 不同：那个是进程启动时一次性收集的**静态**特征，这个只能在
+/// 运行期累积（第一次命中可能发生在第 100 万次调用），所以单独用原子量记，不进 `OnceLock`。
+#[cfg(target_os = "linux")]
+static TIMING_ANOMALY: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+/// 记一笔时序异常。**只收紧复检间隔，绝不判死** —— 容器被抢占、GC 停顿、CI 抖动
+/// 都能让一次调用超过 100 ms，那是环境不是调试器。
+#[cfg(target_os = "linux")]
+#[inline]
+pub fn note_timing_anomaly() {
+    TIMING_ANOMALY.store(true, core::sync::atomic::Ordering::Relaxed);
+}
+
+/// 时序异常是否出现过（供调用方自行上报；库不打印日志）。
+#[cfg(target_os = "linux")]
+#[inline]
+pub fn timing_anomaly_seen() -> bool {
+    TIMING_ANOMALY.load(core::sync::atomic::Ordering::Relaxed)
+}
+
+/// 非 Linux：无时钟接线，恒 false。
+#[cfg(not(target_os = "linux"))]
+#[inline]
+pub fn note_timing_anomaly() {}
+
+/// 非 Linux：恒 false。
+#[cfg(not(target_os = "linux"))]
+#[inline]
+pub fn timing_anomaly_seen() -> bool {
+    false
+}
+
+/// 当前生效的复检间隔：命中时序异常就压到 [`REPROBE_TIGHT`]。
+#[cfg(target_os = "linux")]
+#[inline]
+fn effective_every() -> u32 {
+    if timing_anomaly_seen() {
+        REPROBE_TIGHT
+    } else {
+        reprobe_every()
+    }
+}
+
 /// 每个受保护调用进来先过这一关。
 ///
 /// - 首次调用做完整探测，结果缓存；命中 `Traced` 直接 `Err(DebuggerDetected)`；
@@ -211,7 +264,7 @@ pub fn guard() -> VmResult<()> {
     }
 
     let n = CALLS.fetch_add(1, Ordering::Relaxed);
-    if n != 0 && n.is_multiple_of(reprobe_every()) && probe() == Status::Traced {
+    if n != 0 && n.is_multiple_of(effective_every()) && probe() == Status::Traced {
         return Err(VmError::DebuggerDetected);
     }
 
